@@ -1,0 +1,22 @@
+# Environnement virtuel Python
+.venv/
+venv/
+env/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Journaux et captures d'exécution
+*.log
+*.raw
+*.iq
+*.bin
+*.wav
+
+# Secrets / configuration locale
+.secrets
+*.local
+.env
