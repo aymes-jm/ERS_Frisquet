@@ -5,6 +5,13 @@
 - [`docs/analyse-protocole-ers.md`](docs/analyse-protocole-ers.md) — synthèse technique du protocole Eco Radio System (433,42 MHz).
 - [`ers_monitor.py`](ers_monitor.py) — script de monitoring continu avec HackRF One (SoapySDR).
 
+## Structure des émissions radio
+
+- Les trames de commande sont envoyées par **groupes de 3 trames**.
+- Dans un groupe, les trames sont séparées d'environ **250 ms**.
+- **2 groupes** sont envoyés à **30 s d'intervalle** avec la même consigne.
+- Les consignes sont ainsi émises par **2 groupes de 3 trames toutes les 10 minutes**.
+
 ## Environnement virtuel Python
 
 Un environnement `.venv` est installé dans le répertoire du projet avec `numpy`, `scipy` et les bindings `SoapySDR`.
