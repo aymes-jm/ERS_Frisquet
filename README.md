@@ -5,12 +5,49 @@
 - [`docs/analyse-protocole-ers.md`](docs/analyse-protocole-ers.md) — synthèse technique du protocole Eco Radio System (433,42 MHz).
 - [`ers_monitor.py`](ers_monitor.py) — script de monitoring continu avec HackRF One (SoapySDR).
 
-## Structure des émissions radio
+## Protocole ERS — synthèse
 
-- Les trames de commande sont envoyées par **groupes de 3 trames**.
-- Dans un groupe, les trames sont séparées d'environ **250 ms**.
+Détail complet dans [`docs/analyse-protocole-ers.md`](docs/analyse-protocole-ers.md).
+
+### Émissions radio
+
+- **Fréquence** : 433,42 MHz (433,425 MHz), modulation **OOK/ASK**.
+- **Codage** : Manchester différentiel (transition = `1`, pas de transition = `0`).
+- **Timing** : demi-bit de **825 µs**, débit d'environ **606 bit/s**, bits transmis **LSB first**.
+- **Bit-stuffing** : insertion d'un `0` après cinq `1` consécutifs, sur les octets **4 à 14**.
+- Chaque trame fait **16 octets** (~215 ms).
+- Les trames de commande sont envoyées par **groupes de 3 trames**, séparées d'environ **250 ms** dans un groupe.
 - **2 groupes** sont envoyés à **30 s d'intervalle** avec la même consigne.
 - Les consignes sont ainsi émises par **2 groupes de 3 trames toutes les 10 minutes**.
+
+### Structure d'une trame (16 octets)
+
+| Octets | Contenu |
+|---|---|
+| 1–2 | `00 00` — préambule (synchronisation horloge) |
+| 3 | `7E` — début de trame |
+| 4–5 | **ID de la chaudière** (2 octets) |
+| 6–8 | `00 20 00` — constantes |
+| 9 | Numéro de trame dans le groupe : `00`, `01` ou `02` |
+| 10 | **Mode** : `0x80 \| mode` pour les trames 0–1, `mode` seul pour la trame 2 — `0` = éco/réduit, `3` = confort, `4` = hors gel |
+| 11 | **Consigne de chauffe en %** (entier de `0` à `100`) |
+| 12 | État batterie (`00` = OK, `01` = faible) |
+| 13–14 | **Checksum 16 bits** (poids fort puis poids faible) |
+| 15 | `FF` — fin de données |
+| 16 | Épilogue : `80` pour les trames 0–1, `00` pour la trame 2 (captures réelles) |
+
+### Checksum et sémantique
+
+- **Checksum** : `octets 13–14 = (− somme des octets 4 à 12) & 0xFFFF`.
+- **Consigne** : `0` = chaudière arrêtée ; pour Hydromotrix / Hydroconfort, la température d'eau correspondante est estimée par `temp_eau (°C) = (consigne + 41) / 1,9`.
+- Des trames spéciales de **21 octets** (mode test / appairage) existent en plus des trames de commande normales.
+
+Exemple de trame valide :
+
+```text
+00 00 7E 75 9F 00 20 00 02 00 00 00 FE CA FF 00
+ID=759F | trame=2 | mode=éco/réduit (0) | consigne=0% | checksum=OK
+```
 
 ## Environnement virtuel Python
 
