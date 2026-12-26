@@ -267,10 +267,11 @@ def resume_wifi(state=None, ssid=None, password=None):
         pass
 
 
-def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True,
+def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=False,
          ssid=None, password=None):
-    # Par défaut, le WiFi est coupé pendant l'émission du groupe puis restauré
-    # immédiatement après (reconnexion si ssid/password fournis).
+    # Par défaut, le WiFi reste actif pendant l'émission (RMT n'est pas
+    # perturbé). Mettre pause_wifi_during_tx=True pour couper le WiFi pendant
+    # le groupe puis le restaurer immédiatement après.
     tx = ERSTransmitter(TX_PIN)
     state = pause_wifi() if pause_wifi_during_tx else None
     try:

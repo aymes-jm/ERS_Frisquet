@@ -53,6 +53,9 @@ READ_PERIOD_MS = 1000
 # Commande chaudière depuis la page web : batterie toujours OK (0).
 ERS_BATTERY = 0
 ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
+# Par défaut le WiFi reste actif pendant l'émission (RMT n'est pas perturbé).
+# Mettre True pour couper le WiFi uniquement pendant chaque groupe.
+ERS_CUT_WIFI_DURING_TX = False
 MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
 
 REG_ID = 0xD0
@@ -376,12 +379,15 @@ def schedule_command(query):
 
 def send_ers_group(mode, setpoint):
     tx = ers_tx.ERSTransmitter()
-    wifi_state = ers_tx.pause_wifi()
+    wifi_state = None
+    if ERS_CUT_WIFI_DURING_TX:
+        wifi_state = ers_tx.pause_wifi()
     try:
         tx.send_group(mode, setpoint, ERS_BATTERY)
     finally:
         tx.close()
-        ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
+        if ERS_CUT_WIFI_DURING_TX:
+            ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
 
 
 def send_http_redirect(conn):
@@ -664,7 +670,8 @@ def main():
             last_sent_setpoint = setpoint
             cmd_start_us = time.ticks_us()
             send_ers_group(mode, setpoint)
-            next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+            if ERS_CUT_WIFI_DURING_TX:
+                next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
             pending_group2 = (
                 mode,
                 setpoint,
@@ -682,7 +689,8 @@ def main():
             if time.ticks_diff(time.ticks_us(), deadline_us) >= 0:
                 pending_group2 = None
                 send_ers_group(mode, setpoint)
-                next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+                if ERS_CUT_WIFI_DURING_TX:
+                    next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
                 cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
                     MODE_NAMES[mode],
                     setpoint,
