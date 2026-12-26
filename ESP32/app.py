@@ -286,6 +286,7 @@ def build_page():
     else:
         press_s = "%.2f" % last_press
     err = "" if last_error is None else last_error
+    now_utc = utc_now_str()
     if pending_group2 is not None:
         rem_us = time.ticks_diff(pending_group2[2], time.ticks_us())
         rem_s = (rem_us + 999999) // 1000000 if rem_us > 0 else 0
@@ -294,9 +295,10 @@ def build_page():
         status_s = cmd_status
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        "<noscript><meta http-equiv='refresh' content='5'></noscript>"
+        "<noscript><meta http-equiv='refresh' content='1'></noscript>"
         "<title>ERS-SENSOR</title></head><body>"
         "<h1>ERS-SENSOR</h1>"
+        "<p>Heure UTC : %s</p>"
         "<p>Lectures valides : %d | Derni&egrave;re lecture UTC : %s</p>"
         "<p>Temp&eacute;rature : %s &deg;C</p>"
         "<p>Humidit&eacute; : %s %%</p>"
@@ -327,11 +329,11 @@ def build_page():
         "a.tagName=='BUTTON'||a.tagName=='TEXTAREA')){return true;}"
         "return false;}"
         "function tick(){if(!busy()){location.reload();return;}"
-        "setTimeout(tick,5000);}"
-        "setTimeout(tick,5000);"
+        "setTimeout(tick,1000);}"
+        "setTimeout(tick,1000);"
         "</script>"
         "</body></html>"
-        % (valid_count, last_read_utc, temp_s, hum_s, press_s, err,
+        % (now_utc, valid_count, last_read_utc, temp_s, hum_s, press_s, err,
            last_sent_setpoint, status_s)
     )
     return html
