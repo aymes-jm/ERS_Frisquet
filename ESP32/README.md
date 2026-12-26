@@ -19,7 +19,7 @@ Portage du code MicroPython de l'ESP8266 vers un module **ESP32** (MicroPython v
 | Émetteur OOK DATA | GPIO5 |
 | Émetteur OOK GND | GND réelle (jamais une GPIO) |
 
-Le capteur d'environnement intérieur n'est plus relié en I2C à l'ESP32 : ses mesures sont lues sur le serveur MQTT `192.168.1.7:1883`, topic `tele/LAMPESALON/SENSOR` (JSON Tasmota BME280/BMP280).
+Le capteur d'environnement intérieur n'est plus relié en I2C à l'ESP32 : ses mesures sont lues sur le serveur MQTT `192.168.1.7:1883`, topic `tele/LAMPESALON/SENSOR` (JSON Tasmota BME280/BMP280). L'environnement extérieur (température/humidité SHT3X et anémomètre TX20 : vitesse et direction du vent) est lu sur le même broker, topic `tele/WIND/SENSOR`.
 
 ## Installation
 
@@ -36,6 +36,7 @@ Le script télécharge si besoin `ESP32_GENERIC-20260824-v1.29.0.bin` (MicroPyth
 ## Fonctionnalités
 
 - Capteur d'environnement intérieur via MQTT `192.168.1.7:1883`, topic `tele/LAMPESALON/SENSOR` (JSON Tasmota BME280/BMP280) : mise à jour à chaque mesure valide reçue, LED allumée 200 ms.
+- Capteur d'environnement extérieur via MQTT, topic `tele/WIND/SENSOR` (SHT3X température/humidité + TX20 vent vitesse/direction) : température, humidité, vent actuel/moyen/rafale et direction affichés sur la page web, avec heure UTC de dernière lecture extérieure.
 - WiFi station `DOMOTIC` / `Hello!?123`, serveur HTTP port 80, page `ERS-SENSOR` avec heure UTC courante sous le titre, compteur 16 bits, heure UTC NTP de dernière lecture, température/humidité/pression, rafraîchissement 1 s.
 - Page web : formulaire de commande chaudière (mode ECO/CONFORT/HORS GEL et consigne 0..100 %, valeur initiale 0 %, dernière consigne envoyée réaffichée sans écraser une saisie en cours, batterie toujours OK). L'envoi déclenche 2 groupes ERS espacés de 30 s sans bloquer le serveur web pendant l'attente. Le temps écoulé depuis le début du 1er groupe de la dernière commande est affiché en minutes/secondes.
 - Auto-répétition : la dernière commande manuelle est renvoyée automatiquement toutes les 10 min (à +10 min, +20 min, ... après le dernier envoi manuel) pour éviter l'arrêt de la chaudière après 15 min sans commande. Une nouvelle commande manuelle réinitialise l'ancrage.

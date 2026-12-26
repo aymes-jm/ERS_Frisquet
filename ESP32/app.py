@@ -35,11 +35,13 @@ WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
 HTTP_PORT = 80
 
-# Capteur d'environnement intérieur sur le serveur MQTT
+# Capteurs d'environnement intérieur et extérieur sur le serveur MQTT
 MQTT_HOST = "192.168.1.7"
 MQTT_PORT = 1883
 MQTT_TOPIC = "tele/LAMPESALON/SENSOR"
 MQTT_TOPIC_BYTES = MQTT_TOPIC.encode()
+MQTT_TOPIC_WIND = "tele/WIND/SENSOR"
+MQTT_TOPIC_WIND_BYTES = MQTT_TOPIC_WIND.encode()
 MQTT_CLIENT_ID = b"ers-sensor-esp32"
 MQTT_KEEPALIVE = 60
 MQTT_RECONNECT_MS = 5000
@@ -100,6 +102,19 @@ last_error = "en attente MQTT"
 last_read_utc = "--"     # heure UTC de la dernière lecture valide
 ntp_synced = False
 mqtt_event_pending = False  # clignotement LED sur mesure MQTT valide
+
+# Environnement extérieur (topic tele/WIND/SENSOR)
+ext_temp = None
+ext_hum = None
+ext_dew = None
+ext_temp_unit = "C"
+ext_last_read_utc = "--"
+wind_speed_act = None
+wind_speed_avg = None
+wind_speed_max = None
+wind_dir_card = None
+wind_dir_deg = None
+wind_speed_unit = "m/s"
 
 # État de la commande ERS déclenchée depuis la page web
 cmd_status = "Aucune commande"
@@ -293,9 +308,120 @@ def parse_sensor_payload(payload):
     return None
 
 
+def parse_outdoor_payload(payload):
+    """Extrait température/humidité/vent du payload Tasmota de tele/WIND/SENSOR."""
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode("utf-8", "replace")
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    temp = hum = dew = None
+    for key in ("SHT3X", "BME280", "BMP280", "AM2301", "DHT22", "Sensor"):
+        sub = data.get(key)
+        if isinstance(sub, dict):
+            if temp is None:
+                temp = _json_number(sub, ("Temperature", "Temp", "temperature", "temp"))
+            if hum is None:
+                hum = _json_number(sub, ("Humidity", "Hum", "humidity", "hum"))
+            if dew is None:
+                dew = _json_number(sub, ("DewPoint", "Dew", "dewpoint"))
+    if temp is None:
+        temp = _json_number(data, ("Temperature", "Temp", "temperature", "temp"))
+    if hum is None:
+        hum = _json_number(data, ("Humidity", "Hum", "humidity", "hum"))
+    if dew is None:
+        dew = _json_number(data, ("DewPoint", "Dew", "dewpoint"))
+
+    speed_act = speed_avg = speed_max = None
+    dir_card = dir_deg = None
+    tx20 = data.get("TX20")
+    if isinstance(tx20, dict):
+        speed = tx20.get("Speed")
+        if isinstance(speed, dict):
+            speed_act = _json_number(speed, ("Act", "act", "Actual"))
+            speed_avg = _json_number(speed, ("Avg", "avg"))
+            speed_max = _json_number(speed, ("Max", "max"))
+        direction = tx20.get("Dir")
+        if isinstance(direction, dict):
+            card = direction.get("Card")
+            if card is not None:
+                if isinstance(card, (bytes, bytearray)):
+                    card = card.decode("utf-8", "replace")
+                else:
+                    card = str(card)
+                dir_card = card
+            dir_deg = _json_number(direction, ("Deg", "deg"))
+
+    temp_unit = data.get("TempUnit")
+    if not isinstance(temp_unit, str) or not temp_unit:
+        temp_unit = None
+    speed_unit = data.get("SpeedUnit")
+    if not isinstance(speed_unit, str) or not speed_unit:
+        speed_unit = None
+    return (temp, hum, dew, speed_act, speed_avg, speed_max,
+            dir_card, dir_deg, temp_unit, speed_unit)
+
+
+def is_valid_outdoor(temp_c, hum_pct):
+    if temp_c is None:
+        return False
+    if temp_c < -60.0 or temp_c > 60.0:
+        return False
+    if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
+        return False
+    return True
+
+
 def on_mqtt_message(topic, msg):
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, mqtt_event_pending
+    global ext_temp, ext_hum, ext_dew, ext_temp_unit, ext_last_read_utc
+    global wind_speed_act, wind_speed_avg, wind_speed_max
+    global wind_dir_card, wind_dir_deg, wind_speed_unit
+
+    if topic == MQTT_TOPIC_WIND_BYTES:
+        parsed = parse_outdoor_payload(msg)
+        if parsed is None:
+            print("WIND INVALID", msg)
+            return
+        (et, eh, ed, wsa, wsavg, wsmax, card, deg, tunit, sunit) = parsed
+        if not is_valid_outdoor(et, eh):
+            print("ERR WIND INVALID", et, eh)
+            return
+        ext_temp = et
+        if eh is not None:
+            ext_hum = eh
+        if ed is not None:
+            ext_dew = ed
+        if wsa is not None:
+            wind_speed_act = wsa
+        if wsavg is not None:
+            wind_speed_avg = wsavg
+        if wsmax is not None:
+            wind_speed_max = wsmax
+        if card is not None:
+            wind_dir_card = card
+        if deg is not None:
+            wind_dir_deg = deg
+        if tunit is not None:
+            ext_temp_unit = tunit
+        if sunit is not None:
+            wind_speed_unit = sunit
+        if ntp_synced:
+            ext_last_read_utc = utc_now_str()
+        mqtt_event_pending = True
+        eh_s = "--" if eh is None else "%.2f" % eh
+        wsavg_s = "--" if wsavg is None else "%.2f" % wsavg
+        wsmax_s = "--" if wsmax is None else "%.2f" % wsmax
+        card_s = "--" if card is None else str(card)
+        print("EXT TEMP=%.2f,HUM=%s,WIND_AVG=%s,WIND_MAX=%s,DIR=%s" % (
+            et, eh_s, wsavg_s, wsmax_s, card_s))
+        return
+
     if topic != MQTT_TOPIC_BYTES:
         return
     parsed = parse_sensor_payload(msg)
@@ -396,6 +522,32 @@ def build_page():
             elapsed_ms = 0
         total_s = elapsed_ms // 1000
         elapsed_s = "%d min %02d s" % (total_s // 60, total_s % 60)
+    ext_temp_s = "--" if ext_temp is None else "%.2f" % ext_temp
+    ext_hum_s = "--" if ext_hum is None else "%.2f" % ext_hum
+    wind_act_s = "--" if wind_speed_act is None else "%.2f" % wind_speed_act
+    wind_avg_s = "--" if wind_speed_avg is None else "%.2f" % wind_speed_avg
+    wind_max_s = "--" if wind_speed_max is None else "%.2f" % wind_speed_max
+    if wind_dir_card is None and wind_dir_deg is None:
+        wind_dir_s = "--"
+    else:
+        parts = []
+        if wind_dir_card is not None:
+            parts.append(str(wind_dir_card))
+        if wind_dir_deg is not None:
+            parts.append("%.1f&deg;" % wind_dir_deg)
+        wind_dir_s = " ".join(parts)
+    ext_temp_unit_html = ext_temp_unit or "C"
+    if len(ext_temp_unit_html) == 1:
+        ext_temp_unit_html = "&deg;" + ext_temp_unit_html
+    ext_html = (
+        "<p>Ext&eacute;rieur : Temp&eacute;rature : %s %s | Humidit&eacute; : %s %%</p>"
+        "<p>Ext&eacute;rieur : Vent actuel : %s %s | Moyen : %s %s | "
+        "Rafale : %s %s | Direction : %s</p>"
+        "<p>Derni&egrave;re lecture ext&eacute;rieure UTC : %s</p>"
+        % (ext_temp_s, ext_temp_unit_html, ext_hum_s,
+           wind_act_s, wind_speed_unit, wind_avg_s, wind_speed_unit,
+           wind_max_s, wind_speed_unit, wind_dir_s, ext_last_read_utc)
+    )
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<noscript><meta http-equiv='refresh' content='1'></noscript>"
@@ -406,6 +558,7 @@ def build_page():
         "<p>Temp&eacute;rature : %s &deg;C</p>"
         "<p>Humidit&eacute; : %s %%</p>"
         "<p>Pression : %s hPa</p>"
+        "%s"
         "<p>Erreur : %s</p>"
         "<p>Batterie : OK</p>"
         "<form method='get' action='/cmd'>"
@@ -437,8 +590,8 @@ def build_page():
         "setTimeout(tick,1000);"
         "</script>"
         "</body></html>"
-        % (now_utc, valid_count, last_read_utc, temp_s, hum_s, press_s, err,
-           last_sent_setpoint, status_s, elapsed_s)
+        % (now_utc, valid_count, last_read_utc, temp_s, hum_s, press_s, ext_html,
+           err, last_sent_setpoint, status_s, elapsed_s)
     )
     return html
 
@@ -763,13 +916,14 @@ def main():
                     client.set_callback(on_mqtt_message)
                     client.connect(timeout=3)
                     client.subscribe(MQTT_TOPIC_BYTES)
+                    client.subscribe(MQTT_TOPIC_WIND_BYTES)
                     mqtt_client = client
                     next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
                     if last_temp is None:
                         last_error = "en attente MQTT"
                     else:
                         last_error = None
-                    print("MQTT OK", MQTT_HOST, MQTT_TOPIC)
+                    print("MQTT OK", MQTT_HOST, MQTT_TOPIC, MQTT_TOPIC_WIND)
                 except Exception as e:
                     mqtt_client = None
                     last_error = "MQTT: %s" % e
