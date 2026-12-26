@@ -56,6 +56,7 @@ ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
 # Par défaut le WiFi reste actif pendant l'émission (RMT n'est pas perturbé).
 # Mettre True pour couper le WiFi uniquement pendant chaque groupe.
 ERS_CUT_WIFI_DURING_TX = False
+AUTO_REPEAT_PERIOD_MS = 10 * 60 * 1000  # renvoi auto toutes les 10 min
 MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
 
 REG_ID = 0xD0
@@ -84,10 +85,13 @@ ntp_synced = False
 
 # État de la commande ERS déclenchée depuis la page web
 cmd_status = "Aucune commande"
-pending_group1 = None    # (mode, setpoint)
-pending_group2 = None    # (mode, setpoint, deadline_us)
+pending_group1 = None    # (mode, setpoint, is_auto)
+pending_group2 = None    # (mode, setpoint, deadline_us, is_auto)
 last_sent_setpoint = 0   # dernière consigne envoyée, affichée dans le formulaire
 last_cmd_start_ms = None # T0 du 1er groupe de la dernière commande
+last_manual_mode = None  # dernière commande manuelle (pour l'auto-répétition)
+last_manual_setpoint = 0
+next_auto_ms = None      # échéance du prochain renvoi automatique
 
 
 def _u16(data, i):
@@ -382,7 +386,7 @@ def schedule_command(query):
 
     # Une nouvelle commande remplace une éventuelle 2e trame en attente.
     pending_group2 = None
-    pending_group1 = (mode, setpoint)
+    pending_group1 = (mode, setpoint, False)
     cmd_status = "%s %d%% : commande re&ccedil;ue" % (MODE_NAMES[mode], setpoint)
     return True
 
@@ -629,7 +633,7 @@ def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
     global cmd_status, pending_group1, pending_group2, last_sent_setpoint
-    global last_cmd_start_ms
+    global last_cmd_start_ms, last_manual_mode, last_manual_setpoint, next_auto_ms
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -673,13 +677,30 @@ def main():
         if mdns_sock is not None:
             handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
 
-        # Commande ERS demandée depuis la page web : groupe 1 puis groupe 2
-        # 30 s plus tard, sans bloquer le serveur web pendant l'attente.
+        # Commande ERS : groupe 1 puis groupe 2 30 s plus tard, sans bloquer
+        # le serveur web pendant l'attente.
         if pending_group1 is not None:
-            mode, setpoint = pending_group1
+            mode, setpoint, is_auto = pending_group1
             pending_group1 = None
             last_sent_setpoint = setpoint
-            last_cmd_start_ms = time.ticks_ms()
+            if is_auto:
+                cmd_status = "Auto %s %d%% : groupe 1/2 envoy&eacute;" % (
+                    MODE_NAMES[mode], setpoint)
+                print("ERS AUTO GROUP1 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
+            else:
+                cmd_status = "%s %d%% : groupe 1/2 envoy&eacute;" % (
+                    MODE_NAMES[mode], setpoint)
+                print("ERS GROUP1 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
+            cmd_start_ms = time.ticks_ms()
+            last_cmd_start_ms = cmd_start_ms
+            if not is_auto:
+                # L'auto-répétition est ancrée sur le dernier envoi manuel :
+                # prochains renvois à +10 min, +20 min, +30 min, etc.
+                last_manual_mode = mode
+                last_manual_setpoint = setpoint
+                next_auto_ms = time.ticks_add(cmd_start_ms, AUTO_REPEAT_PERIOD_MS)
             cmd_start_us = time.ticks_us()
             send_ers_group(mode, setpoint)
             if ERS_CUT_WIFI_DURING_TX:
@@ -688,27 +709,34 @@ def main():
                 mode,
                 setpoint,
                 time.ticks_add(cmd_start_us, ERS_COMMAND_INTERVAL_US),
+                is_auto,
             )
-            cmd_status = "%s %d%% : groupe 1/2 envoy&eacute;" % (
-                MODE_NAMES[mode],
-                setpoint,
-            )
-            print("ERS GROUP1 mode=%d setpoint=%d battery=%d" % (
-                mode, setpoint, ERS_BATTERY))
 
         if pending_group2 is not None:
-            mode, setpoint, deadline_us = pending_group2
+            mode, setpoint, deadline_us, is_auto = pending_group2
             if time.ticks_diff(time.ticks_us(), deadline_us) >= 0:
                 pending_group2 = None
                 send_ers_group(mode, setpoint)
                 if ERS_CUT_WIFI_DURING_TX:
                     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
-                cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
-                    MODE_NAMES[mode],
-                    setpoint,
-                )
-                print("ERS GROUP2 mode=%d setpoint=%d battery=%d" % (
-                    mode, setpoint, ERS_BATTERY))
+                if is_auto:
+                    cmd_status = "Auto %s %d%% : envoy&eacute; (2 groupes)" % (
+                        MODE_NAMES[mode], setpoint)
+                    print("ERS AUTO GROUP2 mode=%d setpoint=%d battery=%d" % (
+                        mode, setpoint, ERS_BATTERY))
+                else:
+                    cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
+                        MODE_NAMES[mode], setpoint)
+                    print("ERS GROUP2 mode=%d setpoint=%d battery=%d" % (
+                        mode, setpoint, ERS_BATTERY))
+
+        # Renvoi automatique de la dernière commande manuelle toutes les
+        # 10 minutes (ancrage fixe sur T0 du dernier envoi manuel).
+        if (last_manual_mode is not None and pending_group1 is None and
+                pending_group2 is None and next_auto_ms is not None and
+                time.ticks_diff(time.ticks_ms(), next_auto_ms) >= 0):
+            pending_group1 = (last_manual_mode, last_manual_setpoint, True)
+            next_auto_ms = time.ticks_add(next_auto_ms, AUTO_REPEAT_PERIOD_MS)
 
         # Extinction de la LED après 200 ms
         if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
