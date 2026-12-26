@@ -5,7 +5,7 @@
 - [`docs/analyse-protocole-ers.md`](docs/analyse-protocole-ers.md) — synthèse technique du protocole Eco Radio System (433,42 MHz).
 - [`ers_monitor.py`](ers_monitor.py) — script de monitoring continu avec HackRF One (SoapySDR).
 - [`arduino_tx/`](arduino_tx/) — émetteur Arduino Uno de test (module 433,92 MHz) et son interface RS232.
-- [`arduino_bme280/`](arduino_bme280/) — lecture température/humidité GY-BM 280 (BME280) sur Arduino Uno, sortie RS232 9600 bauds.
+- [`arduino_bme280/`](arduino_bme280/) — lecture température/humidité GY-BM 280 (BME280) sur Arduino Uno, sortie RS232 9600 bauds (CSB sur D7, SDO sur D8 pilotés par le sketch).
 
 ## Protocole ERS — synthèse
 

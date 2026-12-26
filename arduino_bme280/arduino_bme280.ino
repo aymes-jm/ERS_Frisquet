@@ -2,7 +2,9 @@
  * Lecture capteur GY-BM 280 (BME280) — Arduino Uno
  * ------------------------------------------------
  *
- * - Capteur sur bus I2C : SDA = A4, SCL = A5 (addresses 0x76 ou 0x77, détectées)
+ * - Capteur sur bus I2C : SDA = A4, SCL = A5
+ * - Configuration capteur : CSB (D7) forcé à HIGH = mode I2C,
+ *   SDO (D8) forcé à LOW = adresse I2C 0x76
  * - Lecture toutes les 1 seconde (température + humidité relative)
  * - LED intégrée (D13) allumée pendant 200 ms à chaque lecture
  * - Sortie série : 9600 bauds, 8N1, lignes ASCII :
@@ -17,6 +19,9 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
+
+static const uint8_t CSB_PIN = 7; // CSB : HIGH = mode I2C
+static const uint8_t SDO_PIN = 8; // SDO : LOW = adresse I2C 0x76
 
 static const uint8_t BME280_REG_CHIPID = 0xD0;
 static const uint8_t BME280_CHIPID = 0x60;
@@ -250,6 +255,13 @@ static void waitMicroseconds(uint32_t duration_us) {
 void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
+
+  // Forcer la configuration I2C du BME280 :
+  // CSB à HIGH (mode I2C), SDO à LOW (adresse 0x76)
+  pinMode(CSB_PIN, OUTPUT);
+  digitalWrite(CSB_PIN, HIGH);
+  pinMode(SDO_PIN, OUTPUT);
+  digitalWrite(SDO_PIN, LOW);
 
   Serial.begin(9600);
   delay(200);

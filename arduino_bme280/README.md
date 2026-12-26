@@ -10,8 +10,10 @@ Sketch : `arduino_bme280/arduino_bme280.ino`
 | GND | GND |
 | SDA | A4 |
 | SCL | A5 |
+| CSB | D7 (piloté HIGH par le sketch = mode I2C) |
+| SDO | D8 (piloté LOW par le sketch = adresse `0x76`) |
 
-Adresse I2C détectée automatiquement : `0x76` ou `0x77` (chip ID BME280 `0x60`).
+Le sketch force `D7 = HIGH` (CSB) et `D8 = LOW` (SDO) dans `setup()` avant `Wire.begin()`. Adresse I2C utilisée : `0x76` (le code vérifie le chip ID BME280 `0x60`).
 
 ### Dépannage si `ERR BME280_NOT_FOUND`
 
