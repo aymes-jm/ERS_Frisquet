@@ -45,5 +45,10 @@ echo "Copie de app.py, ers_tx.py, main.py et umqtt..."
 "$MPREMOTE" connect "$PORT" fs mkdir :umqtt || true
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/__init__.py" :umqtt/__init__.py
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/simple.py" :umqtt/simple.py
+"$MPREMOTE" connect "$PORT" fs mkdir :static || true
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/style.css" :static/style.css
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/style.css.gz" :static/style.css.gz
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js" :static/app.js
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js.gz" :static/app.js.gz
 "$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

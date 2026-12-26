@@ -53,6 +53,7 @@ MQTT_PING_MS = 20000
 HISTORY_WINDOW_MS = 3 * 3600 * 1000
 HISTORY_SAMPLE_MS = 30000
 HISTORY_MAX_SAMPLES = HISTORY_WINDOW_MS // HISTORY_SAMPLE_MS + 2
+HISTORY_CHUNK = 30
 TEMP_SENTINEL = -32768
 MAX_CMD_EVENTS = 256
 
@@ -471,28 +472,44 @@ def build_data_json():
     )
 
 
-def build_history_json():
+def build_history_json(part=0):
     now_ms = time.ticks_ms()
     win_s = HISTORY_WINDOW_MS // 1000
-    parts = ['{"window":', str(win_s), ',"samples":[']
     start = (history_head - history_count) % HISTORY_MAX_SAMPLES
+    first_valid = 0
+    while first_valid < history_count:
+        idx = (start + first_valid) % HISTORY_MAX_SAMPLES
+        if time.ticks_diff(now_ms, history_t[idx]) <= HISTORY_WINDOW_MS:
+            break
+        first_valid += 1
+    valid_total = history_count - first_valid
+    parts = (valid_total + HISTORY_CHUNK - 1) // HISTORY_CHUNK
+    if parts < 1:
+        parts = 1
+    if part < 0:
+        part = 0
+    if part >= parts:
+        part = parts - 1
+    c0 = first_valid + part * HISTORY_CHUNK
+    c1 = c0 + HISTORY_CHUNK
+    if c1 > history_count:
+        c1 = history_count
+    out = ['{"window":', str(win_s), ',"parts":', str(parts),
+           ',"p":', str(part), ',"samples":[']
     first = True
-    for k in range(history_count):
+    for k in range(c0, c1):
         idx = (start + k) % HISTORY_MAX_SAMPLES
-        sample_ms = history_t[idx]
-        if time.ticks_diff(now_ms, sample_ms) > HISTORY_WINDOW_MS:
-            continue
-        age_s = -time.ticks_diff(now_ms, sample_ms) / 1000.0
+        age_s = -time.ticks_diff(now_ms, history_t[idx]) / 1000.0
         tin = history_in[idx]
         tout = history_out[idx]
         tin_s = "null" if tin == TEMP_SENTINEL else "%.2f" % (tin / 100.0)
         tout_s = "null" if tout == TEMP_SENTINEL else "%.2f" % (tout / 100.0)
         if not first:
-            parts.append(",")
+            out.append(",")
         first = False
-        parts.append("[%.1f,%s,%s]" % (age_s, tin_s, tout_s))
-    parts.append('],"setpoints":[')
-    if cmd_count > 0:
+        out.append("[%.1f,%s,%s]" % (age_s, tin_s, tout_s))
+    out.append('],"setpoints":[')
+    if part == 0 and cmd_count > 0:
         cstart = (cmd_head - cmd_count) % MAX_CMD_EVENTS
         anchor_t = None
         anchor_v = 0
@@ -512,11 +529,11 @@ def build_history_json():
         for t, v in events:
             age_s = -time.ticks_diff(now_ms, t) / 1000.0
             if not first:
-                parts.append(",")
+                out.append(",")
             first = False
-            parts.append("[%.1f,%d]" % (age_s, v))
-    parts.append("]}")
-    return "".join(parts)
+            out.append("[%.1f,%d]" % (age_s, v))
+    out.append("]}")
+    return "".join(out)
 
 
 def build_page():
@@ -525,34 +542,6 @@ def build_page():
     err_s = err if err else "Aucune"
     status_s = _status_text()
     elapsed_s = _elapsed_text()
-    style_css = (
-        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;"
-        "background:#eef2f7;color:#1f2937;margin:0;padding:18px;}"
-        ".wrap{max-width:960px;margin:0 auto;}"
-        "h1{text-align:center;color:#0f4c81;margin:0 0 6px;font-size:28px;}"
-        ".clock{text-align:center;font-size:15px;color:#475569;margin:0 0 16px;}"
-        "h2{font-size:17px;color:#0f4c81;margin:0 0 10px;}"
-        ".card{background:#fff;border-radius:12px;"
-        "box-shadow:0 2px 10px rgba(0,0,0,.08);padding:14px 18px;"
-        "margin-bottom:14px;}"
-        ".line{margin:7px 0;line-height:1.5;font-size:15px;}"
-        ".sub{margin:8px 0 0;color:#64748b;font-size:13px;}"
-        ".val{font-weight:600;color:#0f172a;}"
-        ".err{color:#b91c1c;}"
-        "form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;"
-        "margin:8px 0 12px;}"
-        "label{font-size:14px;}"
-        "select,input{font-size:15px;padding:7px 9px;border:1px solid #cbd5e1;"
-        "border-radius:7px;background:#fff;color:#0f172a;margin-left:4px;}"
-        "input[type=number]{width:80px;}"
-        "button{background:#0f4c81;color:#fff;border:0;border-radius:7px;"
-        "padding:8px 16px;font-size:15px;cursor:pointer;}"
-        "button:hover{background:#0b3a63;}"
-        "canvas{width:100%;max-width:900px;height:auto;display:block;"
-        "margin:0 auto;border-radius:8px;}"
-        "@media(max-width:600px){body{padding:10px;}.card{padding:12px;}"
-        "h1{font-size:23px;}}"
-    )
     int_html = (
         "<p class='line'>Intérieur : Température : "
         "<span class='val' id='int_temp'>%s</span> °C | "
@@ -577,8 +566,8 @@ def build_page():
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<noscript><meta http-equiv='refresh' content='1'></noscript>"
-        "<title>ERS-SENSOR</title><style>%s</style></head>"
+        "<noscript><meta http-equiv='refresh' content='5'></noscript>"
+        "<title>ERS-SENSOR</title><link rel='stylesheet' href='/style.css'></head>"
         "<body><div class='wrap'>"
         "<h1>ERS-SENSOR</h1>"
         "<p class='clock'>Heure UTC : <span id='utc'>%s</span></p>"
@@ -616,124 +605,9 @@ def build_page():
         "<div class='card'>"
         "<h2>Températures et consignes (3 dernières heures)</h2>"
         "<canvas id='chart' width='900' height='320'></canvas>"
-        "</div>"
-        "<script>"
-        "function setText(id,v){var e=document.getElementById(id);"
-        "if(e){e.textContent=v;}}"
-        "var dirty=false;"
-        "var c=document.getElementById('consigne');"
-        "var md=document.getElementById('mode');"
-        "if(c){c.addEventListener('input',function(){dirty=true;});}"
-        "if(md){md.addEventListener('change',function(){dirty=true;});}"
-        "function setConsigne(v){if(!c||dirty){return;}"
-        "if(document.activeElement===c){return;}"
-        "var s=String(v);if(c.value!==s){c.value=s;}}"
-        "function refreshData(){fetch('/data',{cache:'no-store'})"
-        ".then(function(r){return r.json();}).then(function(d){"
-        "setText('utc',d.utc);"
-        "setText('valid_count',d.valid_count);"
-        "setText('last_read_utc',d.last_read_utc);"
-        "setText('int_temp',d.int_temp);"
-        "setText('int_hum',d.int_hum);"
-        "setText('int_press',d.int_press);"
-        "setText('ext_temp',d.ext_temp);"
-        "setText('ext_unit',d.ext_unit);"
-        "setText('ext_hum',d.ext_hum);"
-        "setText('wind_act',d.wind_act);"
-        "setText('wind_unit',d.wind_unit);"
-        "setText('wind_avg',d.wind_avg);"
-        "setText('wind_max',d.wind_max);"
-        "setText('wind_dir',d.wind_dir);"
-        "setText('ext_last_utc',d.ext_last_utc);"
-        "setText('err',d.err);"
-        "setText('cmd_status',d.status);"
-        "setText('elapsed',d.elapsed);"
-        "setConsigne(d.last_sent_setpoint);"
-        "}).catch(function(){});}"
-        "setInterval(refreshData,1000);"
-        "refreshData();"
-        "var chartWindow=10800;"
-        "var chartData=null;"
-        "function xPos(age,left,pw,W){var a=age;"
-        "if(a<-W){a=-W;}if(a>0){a=0;}return left+(a+W)/W*pw;}"
-        "function drawChart(){"
-        "var cv=document.getElementById('chart');if(!cv){return;}"
-        "var ctx=cv.getContext('2d');var CW=cv.width;var CH=cv.height;"
-        "ctx.clearRect(0,0,CW,CH);ctx.fillStyle='#ffffff';ctx.fillRect(0,0,CW,CH);"
-        "var left=55;var right=55;var top=32;var bottom=34;"
-        "var pw=CW-left-right;var ph=CH-top-bottom;"
-        "ctx.font='12px sans-serif';"
-        "if(!chartData||!chartData.samples||chartData.samples.length===0){"
-        "ctx.fillStyle='#666';ctx.textAlign='center';ctx.textBaseline='middle';"
-        "ctx.fillText('Pas encore de données (échantillonnage toutes les 30 s)',"
-        "CW/2,CH/2);return;}"
-        "var samples=chartData.samples;var W=chartWindow;"
-        "var events=chartData.setpoints||[];"
-        "var tmin=null;var tmax=null;"
-        "for(var i=0;i<samples.length;i++){var vi=samples[i][1];"
-        "var vo=samples[i][2];"
-        "if(vi!==null){if(tmin===null||vi<tmin){tmin=vi;}"
-        "if(tmax===null||vi>tmax){tmax=vi;}}"
-        "if(vo!==null){if(tmin===null||vo<tmin){tmin=vo;}"
-        "if(tmax===null||vo>tmax){tmax=vo;}}}"
-        "if(tmin===null){tmin=-10;tmax=30;}else{tmin=Math.floor(tmin-1);"
-        "tmax=Math.ceil(tmax+1);if(tmax-tmin<2){tmax=tmin+2;}}"
-        "function yTemp(v){return top+(tmax-v)/(tmax-tmin)*ph;}"
-        "function ySet(v){return top+(100-v)/100*ph;}"
-        "ctx.strokeStyle='#e0e0e0';ctx.lineWidth=1;"
-        "for(var g=0;g<=4;g++){var y=top+g*ph/4;ctx.beginPath();"
-        "ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();"
-        "var tv=tmax-g*(tmax-tmin)/4;ctx.fillStyle='#333';"
-        "ctx.textAlign='right';ctx.textBaseline='middle';"
-        "ctx.fillText(tv.toFixed(1),left-6,y);ctx.textAlign='left';"
-        "ctx.fillText(String(100-g*25),left+pw+6,y);}"
-        "var xl=[left,left+pw/3,left+2*pw/3,left+pw];"
-        "var xlab=['-3 h','-2 h','-1 h','maintenant'];"
-        "ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';"
-        "for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}"
-        "ctx.strokeStyle='#999';ctx.beginPath();ctx.moveTo(left,top);"
-        "ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);"
-        "ctx.lineTo(left+pw,top);ctx.stroke();"
-        "function drawTemp(idx,color){ctx.strokeStyle=color;ctx.lineWidth=2;"
-        "ctx.beginPath();var started=false;for(var i=0;i<samples.length;i++){"
-        "var v=samples[i][idx];if(v===null){started=false;continue;}"
-        "var x=xPos(samples[i][0],left,pw,W);var y=yTemp(v);"
-        "if(!started){ctx.moveTo(x,y);started=true;}else{ctx.lineTo(x,y);}}"
-        "ctx.stroke();}"
-        "drawTemp(1,'#1f77b4');drawTemp(2,'#2ca02c');"
-        "var pts=[];var current=null;var preVal=null;"
-        "for(var e=0;e<events.length;e++){var age=events[e][0];"
-        "var val=events[e][1];if(age<-W){current=val;preVal=val;continue;}"
-        "if(age>0){age=0;}"
-        "if(current===null){current=val;"
-        "pts.push([xPos(age,left,pw,W),ySet(val)]);}"
-        "else if(val!==current){"
-        "pts.push([xPos(age,left,pw,W),ySet(current)]);"
-        "pts.push([xPos(age,left,pw,W),ySet(val)]);current=val;}}"
-        "if(current!==null){if(preVal!==null){"
-        "pts.unshift([left,ySet(preVal)]);}"
-        "pts.push([left+pw,ySet(current)]);}"
-        "if(pts.length>0){ctx.strokeStyle='#d62728';ctx.lineWidth=2;"
-        "ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);"
-        "for(var p=1;p<pts.length;p++){ctx.lineTo(pts[p][0],pts[p][1]);}"
-        "ctx.stroke();}"
-        "ctx.textAlign='left';ctx.textBaseline='middle';"
-        "var lx=left;var ly=14;"
-        "ctx.fillStyle='#1f77b4';ctx.fillRect(lx,ly-1,14,3);"
-        "ctx.fillStyle='#333';ctx.fillText('Intérieur',lx+18,ly);"
-        "lx+=105;ctx.fillStyle='#2ca02c';ctx.fillRect(lx,ly-1,14,3);"
-        "ctx.fillStyle='#333';ctx.fillText('Extérieur',lx+18,ly);"
-        "lx+=105;ctx.fillStyle='#d62728';ctx.fillRect(lx,ly-1,14,3);"
-        "ctx.fillStyle='#333';ctx.fillText('Consigne 0-100',lx+18,ly);"
-        "}"
-        "function refreshHistory(){fetch('/history',{cache:'no-store'})"
-        ".then(function(r){return r.json();}).then(function(d){"
-        "chartData=d;chartWindow=d.window||10800;drawChart();})"
-        ".catch(function(){});}"
-        "setInterval(refreshHistory,30000);refreshHistory();"
-        "</script>"
+        "<script src='/app.js'></script>"
         "</div></body></html>"
-        % (style_css, now_utc, int_html, valid_count, last_read_utc,
+        % (now_utc, int_html, valid_count, last_read_utc,
            ext_html, err_s, last_sent_setpoint, status_s, elapsed_s)
     )
     return html
@@ -805,7 +679,7 @@ def send_http_data(conn, data, chunk_size=256):
     conn.setblocking(False)
     n = len(data)
     pos = 0
-    deadline = time.ticks_add(time.ticks_ms(), 8000)
+    deadline = time.ticks_add(time.ticks_ms(), 5000)
     while pos < n:
         try:
             sent = conn.send(data[pos:pos + chunk_size])
@@ -813,11 +687,11 @@ def send_http_data(conn, data, chunk_size=256):
             sent = 0
         if sent and sent > 0:
             pos += sent
-            deadline = time.ticks_add(time.ticks_ms(), 8000)
+            deadline = time.ticks_add(time.ticks_ms(), 5000)
         else:
             if time.ticks_diff(time.ticks_ms(), deadline) > 0:
                 raise OSError(110)  # ETIMEDOUT
-            time.sleep_ms(20)
+            time.sleep_ms(10)
 
 
 def handle_http(srv):
@@ -832,6 +706,9 @@ def handle_http(srv):
             request = conn.recv(1024)
         except Exception:
             pass
+        if not request:
+            # Connexion de préconnexion (navigateur) sans requête : ne rien envoyer
+            return
         conn.settimeout(2.0)
         first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
         parts = first_line.split()
@@ -846,12 +723,38 @@ def handle_http(srv):
             send_http_redirect(conn)
             return
 
-        if route == "/data":
+        header_extra = ""
+        cache_control = "no-store"
+        if route == "/style.css" or route == "/app.js":
+            use_gzip = b"gzip" in request.lower()
+            if route == "/style.css":
+                path = "/static/style.css.gz" if use_gzip else "/static/style.css"
+                content_type = "text/css; charset=utf-8"
+            else:
+                path = "/static/app.js.gz" if use_gzip else "/static/app.js"
+                content_type = "application/javascript; charset=utf-8"
+            try:
+                with open(path, "rb") as fh:
+                    body_bytes = fh.read()
+            except Exception:
+                body_bytes = b""
+            if use_gzip:
+                header_extra = "Content-Encoding: gzip\r\n"
+            cache_control = "max-age=300"
+        elif route == "/data":
             body_bytes = build_data_json().encode("utf-8")
             content_type = "application/json; charset=utf-8"
         elif route == "/history":
+            part = 0
+            if query:
+                for item in query.split("&"):
+                    if item.startswith("p="):
+                        try:
+                            part = int(item[2:])
+                        except Exception:
+                            part = 0
             gc.collect()
-            body_bytes = build_history_json().encode("utf-8")
+            body_bytes = build_history_json(part).encode("utf-8")
             content_type = "application/json; charset=utf-8"
         else:
             gc.collect()
@@ -861,11 +764,13 @@ def handle_http(srv):
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: %s\r\n"
             "Content-Length: %d\r\n"
-            "Cache-Control: no-store\r\n"
-            "Connection: close\r\n\r\n" % (content_type, len(body_bytes))
+            "Cache-Control: %s\r\n"
+            "%s"
+            "Connection: close\r\n\r\n"
+            % (content_type, len(body_bytes), cache_control, header_extra)
         )
         response = header.encode("utf-8") + body_bytes
-        send_http_data(conn, response, 1024)
+        send_http_data(conn, response, 512)
     except Exception as e:
         print("HTTP ERR", repr(e))
     finally:
