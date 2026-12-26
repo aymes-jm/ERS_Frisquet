@@ -13,6 +13,7 @@
 #     TEMP=17.20,PRESS=1011.33             (BMP280)
 
 from machine import Pin
+import array
 import network
 import ntptime
 import socket
@@ -46,6 +47,13 @@ MQTT_CLIENT_ID = b"ers-sensor-esp32"
 MQTT_KEEPALIVE = 60
 MQTT_RECONNECT_MS = 5000
 MQTT_PING_MS = 20000
+
+# Historique graphique : 3 heures, un échantillon toutes les 30 s
+HISTORY_WINDOW_MS = 3 * 3600 * 1000
+HISTORY_SAMPLE_MS = 30000
+HISTORY_MAX_SAMPLES = HISTORY_WINDOW_MS // HISTORY_SAMPLE_MS + 2
+TEMP_SENTINEL = -32768
+MAX_CMD_EVENTS = 256
 
 # Découverte automatique par mDNS : http://ers-sensor.local/
 MDNS_HOSTNAME = "ers-sensor"
@@ -125,6 +133,17 @@ last_cmd_start_ms = None # T0 du 1er groupe de la dernière commande
 last_manual_mode = None  # dernière commande manuelle (pour l'auto-répétition)
 last_manual_setpoint = 0
 next_auto_ms = None      # échéance du prochain renvoi automatique
+
+# Historique circulaire des mesures (30 s) et des consignes envoyées
+history_t = array.array('i', [0] * HISTORY_MAX_SAMPLES)
+history_in = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_out = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_head = 0
+history_count = 0
+cmd_t = array.array('i', [0] * MAX_CMD_EVENTS)
+cmd_sp = array.array('h', [0] * MAX_CMD_EVENTS)
+cmd_head = 0
+cmd_count = 0
 
 
 def _u16(data, i):
@@ -493,73 +512,177 @@ def sync_ntp():
         return False
 
 
-def build_page():
-    if last_temp is None:
-        temp_s = "--"
-    else:
-        temp_s = "%.2f" % last_temp
-    if last_hum is None:
-        hum_s = "--"
-    else:
-        hum_s = "%.2f" % last_hum
-    if last_press is None:
-        press_s = "--"
-    else:
-        press_s = "%.2f" % last_press
-    err = "" if last_error is None else last_error
-    now_utc = utc_now_str()
+def record_history_sample(now_ms):
+    global history_head, history_count
+    history_t[history_head] = now_ms
+    history_in[history_head] = (
+        TEMP_SENTINEL if last_temp is None else int(round(last_temp * 100))
+    )
+    history_out[history_head] = (
+        TEMP_SENTINEL if ext_temp is None else int(round(ext_temp * 100))
+    )
+    history_head = (history_head + 1) % HISTORY_MAX_SAMPLES
+    if history_count < HISTORY_MAX_SAMPLES:
+        history_count += 1
+
+
+def record_setpoint_event(now_ms, setpoint):
+    global cmd_head, cmd_count
+    if cmd_count > 0:
+        last_idx = (cmd_head - 1) % MAX_CMD_EVENTS
+        if cmd_sp[last_idx] == setpoint:
+            return
+    cmd_t[cmd_head] = now_ms
+    cmd_sp[cmd_head] = setpoint
+    cmd_head = (cmd_head + 1) % MAX_CMD_EVENTS
+    if cmd_count < MAX_CMD_EVENTS:
+        cmd_count += 1
+
+
+def _fmt2(value):
+    return "--" if value is None else "%.2f" % value
+
+
+def _temp_unit_text(unit):
+    unit = unit or "C"
+    if len(unit) == 1:
+        return "\u00b0" + unit
+    return unit
+
+
+def _wind_dir_text():
+    if wind_dir_card is None and wind_dir_deg is None:
+        return "--"
+    parts = []
+    if wind_dir_card is not None:
+        parts.append(str(wind_dir_card))
+    if wind_dir_deg is not None:
+        parts.append("%.1f\u00b0" % wind_dir_deg)
+    return " ".join(parts)
+
+
+def _status_text():
     if pending_group2 is not None:
         rem_us = time.ticks_diff(pending_group2[2], time.ticks_us())
         rem_s = (rem_us + 999999) // 1000000 if rem_us > 0 else 0
-        status_s = "%s (groupe 2 dans %d s)" % (cmd_status, rem_s)
-    else:
-        status_s = cmd_status
+        return "%s (groupe 2 dans %d s)" % (cmd_status, rem_s)
+    return cmd_status
+
+
+def _elapsed_text():
     if last_cmd_start_ms is None:
-        elapsed_s = "--"
-    else:
-        elapsed_ms = time.ticks_diff(time.ticks_ms(), last_cmd_start_ms)
-        if elapsed_ms < 0:
-            elapsed_ms = 0
-        total_s = elapsed_ms // 1000
-        elapsed_s = "%d min %02d s" % (total_s // 60, total_s % 60)
-    ext_temp_s = "--" if ext_temp is None else "%.2f" % ext_temp
-    ext_hum_s = "--" if ext_hum is None else "%.2f" % ext_hum
-    wind_act_s = "--" if wind_speed_act is None else "%.2f" % wind_speed_act
-    wind_avg_s = "--" if wind_speed_avg is None else "%.2f" % wind_speed_avg
-    wind_max_s = "--" if wind_speed_max is None else "%.2f" % wind_speed_max
-    if wind_dir_card is None and wind_dir_deg is None:
-        wind_dir_s = "--"
-    else:
-        parts = []
-        if wind_dir_card is not None:
-            parts.append(str(wind_dir_card))
-        if wind_dir_deg is not None:
-            parts.append("%.1f&deg;" % wind_dir_deg)
-        wind_dir_s = " ".join(parts)
-    ext_temp_unit_html = ext_temp_unit or "C"
-    if len(ext_temp_unit_html) == 1:
-        ext_temp_unit_html = "&deg;" + ext_temp_unit_html
+        return "--"
+    elapsed_ms = time.ticks_diff(time.ticks_ms(), last_cmd_start_ms)
+    if elapsed_ms < 0:
+        elapsed_ms = 0
+    total_s = elapsed_ms // 1000
+    return "%d min %02d s" % (total_s // 60, total_s % 60)
+
+
+def build_data_json():
+    return json.dumps({
+        "utc": utc_now_str(),
+        "valid_count": valid_count,
+        "last_read_utc": last_read_utc,
+        "int_temp": _fmt2(last_temp),
+        "int_hum": _fmt2(last_hum),
+        "int_press": _fmt2(last_press),
+        "ext_temp": _fmt2(ext_temp),
+        "ext_unit": _temp_unit_text(ext_temp_unit),
+        "ext_hum": _fmt2(ext_hum),
+        "wind_act": _fmt2(wind_speed_act),
+        "wind_avg": _fmt2(wind_speed_avg),
+        "wind_max": _fmt2(wind_speed_max),
+        "wind_unit": wind_speed_unit or "",
+        "wind_dir": _wind_dir_text(),
+        "ext_last_utc": ext_last_read_utc,
+        "err": "" if last_error is None else last_error,
+        "status": _status_text(),
+        "elapsed": _elapsed_text(),
+        "last_sent_setpoint": last_sent_setpoint,
+    })
+
+
+def build_history_json():
+    now_ms = time.ticks_ms()
+    win_s = HISTORY_WINDOW_MS // 1000
+    parts = ['{"window":', str(win_s), ',"samples":[']
+    start = (history_head - history_count) % HISTORY_MAX_SAMPLES
+    first = True
+    for k in range(history_count):
+        idx = (start + k) % HISTORY_MAX_SAMPLES
+        sample_ms = history_t[idx]
+        if time.ticks_diff(now_ms, sample_ms) > HISTORY_WINDOW_MS:
+            continue
+        age_s = -time.ticks_diff(now_ms, sample_ms) / 1000.0
+        tin = history_in[idx]
+        tout = history_out[idx]
+        tin_s = "null" if tin == TEMP_SENTINEL else "%.2f" % (tin / 100.0)
+        tout_s = "null" if tout == TEMP_SENTINEL else "%.2f" % (tout / 100.0)
+        if not first:
+            parts.append(",")
+        first = False
+        parts.append("[%.1f,%s,%s]" % (age_s, tin_s, tout_s))
+    parts.append('],"setpoints":[')
+    if cmd_count > 0:
+        cstart = (cmd_head - cmd_count) % MAX_CMD_EVENTS
+        anchor_t = None
+        anchor_v = 0
+        events = []
+        for k in range(cmd_count):
+            idx = (cstart + k) % MAX_CMD_EVENTS
+            t = cmd_t[idx]
+            v = cmd_sp[idx]
+            if time.ticks_diff(now_ms, t) > HISTORY_WINDOW_MS:
+                anchor_t = t
+                anchor_v = v
+            else:
+                events.append((t, v))
+        if anchor_t is not None:
+            events.insert(0, (anchor_t, anchor_v))
+        first = True
+        for t, v in events:
+            age_s = -time.ticks_diff(now_ms, t) / 1000.0
+            if not first:
+                parts.append(",")
+            first = False
+            parts.append("[%.1f,%d]" % (age_s, v))
+    parts.append("]}")
+    return "".join(parts)
+
+
+def build_page():
+    now_utc = utc_now_str()
+    err = "" if last_error is None else last_error
+    status_s = _status_text()
+    elapsed_s = _elapsed_text()
     ext_html = (
-        "<p>Ext&eacute;rieur : Temp&eacute;rature : %s %s | Humidit&eacute; : %s %%</p>"
-        "<p>Ext&eacute;rieur : Vent actuel : %s %s | Moyen : %s %s | "
-        "Rafale : %s %s | Direction : %s</p>"
-        "<p>Derni&egrave;re lecture ext&eacute;rieure UTC : %s</p>"
-        % (ext_temp_s, ext_temp_unit_html, ext_hum_s,
-           wind_act_s, wind_speed_unit, wind_avg_s, wind_speed_unit,
-           wind_max_s, wind_speed_unit, wind_dir_s, ext_last_read_utc)
+        "<p>Ext&eacute;rieur : Temp&eacute;rature : "
+        "<span id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
+        "Humidit&eacute; : <span id='ext_hum'>%s</span> %%</p>"
+        "<p>Ext&eacute;rieur : Vent actuel : <span id='wind_act'>%s</span> "
+        "<span id='wind_unit'>%s</span> | Moyen : <span id='wind_avg'>%s</span> | "
+        "Rafale : <span id='wind_max'>%s</span> | Direction : "
+        "<span id='wind_dir'>%s</span></p>"
+        "<p>Derni&egrave;re lecture ext&eacute;rieure UTC : "
+        "<span id='ext_last_utc'>%s</span></p>"
+        % (_fmt2(ext_temp), _temp_unit_text(ext_temp_unit), _fmt2(ext_hum),
+           _fmt2(wind_speed_act), wind_speed_unit, _fmt2(wind_speed_avg),
+           _fmt2(wind_speed_max), _wind_dir_text(), ext_last_read_utc)
     )
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<noscript><meta http-equiv='refresh' content='1'></noscript>"
         "<title>ERS-SENSOR</title></head><body>"
         "<h1>ERS-SENSOR</h1>"
-        "<p>Heure UTC : %s</p>"
-        "<p>Lectures valides : %d | Derni&egrave;re lecture UTC : %s</p>"
-        "<p>Temp&eacute;rature : %s &deg;C</p>"
-        "<p>Humidit&eacute; : %s %%</p>"
-        "<p>Pression : %s hPa</p>"
+        "<p>Heure UTC : <span id='utc'>%s</span></p>"
+        "<p>Lectures valides : <span id='valid_count'>%d</span> | "
+        "Derni&egrave;re lecture UTC : <span id='last_read_utc'>%s</span></p>"
+        "<p>Temp&eacute;rature : <span id='int_temp'>%s</span> &deg;C</p>"
+        "<p>Humidit&eacute; : <span id='int_hum'>%s</span> %%</p>"
+        "<p>Pression : <span id='int_press'>%s</span> hPa</p>"
         "%s"
-        "<p>Erreur : %s</p>"
+        "<p>Erreur : <span id='err'>%s</span></p>"
         "<p>Batterie : OK</p>"
         "<form method='get' action='/cmd'>"
         "<label>Mode : <select id='mode' name='mode'>"
@@ -571,27 +694,131 @@ def build_page():
         "min='0' max='100' value='%d'> %%</label> "
         "<button type='submit'>Envoyer</button>"
         "</form>"
-        "<p>Commande : %s</p>"
-        "<p>Temps depuis la derni&egrave;re consigne : %s</p>"
+        "<p>Commande : <span id='cmd_status'>%s</span></p>"
+        "<p>Temps depuis la derni&egrave;re consigne : "
+        "<span id='elapsed'>%s</span></p>"
+        "<h2>Temp&eacute;ratures et consignes (3 derni&egrave;res heures)</h2>"
+        "<canvas id='chart' width='900' height='320' "
+        "style='border:1px solid #ccc;background:#fff'></canvas>"
         "<script>"
+        "function setText(id,v){var e=document.getElementById(id);"
+        "if(e){e.textContent=v;}}"
         "var dirty=false;"
         "var c=document.getElementById('consigne');"
         "var md=document.getElementById('mode');"
         "if(c){c.addEventListener('input',function(){dirty=true;});}"
         "if(md){md.addEventListener('change',function(){dirty=true;});}"
-        "function busy(){"
-        "if(dirty){return true;}"
-        "var a=document.activeElement;"
-        "if(a&&(a.tagName=='INPUT'||a.tagName=='SELECT'||"
-        "a.tagName=='BUTTON'||a.tagName=='TEXTAREA')){return true;}"
-        "return false;}"
-        "function tick(){if(!busy()){location.reload();return;}"
-        "setTimeout(tick,1000);}"
-        "setTimeout(tick,1000);"
+        "function setConsigne(v){if(!c||dirty){return;}"
+        "if(document.activeElement===c){return;}"
+        "var s=String(v);if(c.value!==s){c.value=s;}}"
+        "function refreshData(){fetch('/data',{cache:'no-store'})"
+        ".then(function(r){return r.json();}).then(function(d){"
+        "setText('utc',d.utc);"
+        "setText('valid_count',d.valid_count);"
+        "setText('last_read_utc',d.last_read_utc);"
+        "setText('int_temp',d.int_temp);"
+        "setText('int_hum',d.int_hum);"
+        "setText('int_press',d.int_press);"
+        "setText('ext_temp',d.ext_temp);"
+        "setText('ext_unit',d.ext_unit);"
+        "setText('ext_hum',d.ext_hum);"
+        "setText('wind_act',d.wind_act);"
+        "setText('wind_unit',d.wind_unit);"
+        "setText('wind_avg',d.wind_avg);"
+        "setText('wind_max',d.wind_max);"
+        "setText('wind_dir',d.wind_dir);"
+        "setText('ext_last_utc',d.ext_last_utc);"
+        "setText('err',d.err);"
+        "setText('cmd_status',d.status);"
+        "setText('elapsed',d.elapsed);"
+        "setConsigne(d.last_sent_setpoint);"
+        "}).catch(function(){});}"
+        "setInterval(refreshData,1000);"
+        "refreshData();"
+        "var chartWindow=10800;"
+        "var chartData=null;"
+        "function xPos(age,left,pw,W){var a=age;"
+        "if(a<-W){a=-W;}if(a>0){a=0;}return left+(a+W)/W*pw;}"
+        "function drawChart(){"
+        "var cv=document.getElementById('chart');if(!cv){return;}"
+        "var ctx=cv.getContext('2d');var CW=cv.width;var CH=cv.height;"
+        "ctx.clearRect(0,0,CW,CH);ctx.fillStyle='#ffffff';ctx.fillRect(0,0,CW,CH);"
+        "var left=55;var right=55;var top=32;var bottom=34;"
+        "var pw=CW-left-right;var ph=CH-top-bottom;"
+        "ctx.font='12px sans-serif';"
+        "if(!chartData||!chartData.samples||chartData.samples.length===0){"
+        "ctx.fillStyle='#666';ctx.textAlign='center';ctx.textBaseline='middle';"
+        "ctx.fillText('Pas encore de données (échantillonnage toutes les 30 s)',"
+        "CW/2,CH/2);return;}"
+        "var samples=chartData.samples;var W=chartWindow;"
+        "var events=chartData.setpoints||[];"
+        "var tmin=null;var tmax=null;"
+        "for(var i=0;i<samples.length;i++){var vi=samples[i][1];"
+        "var vo=samples[i][2];"
+        "if(vi!==null){if(tmin===null||vi<tmin){tmin=vi;}"
+        "if(tmax===null||vi>tmax){tmax=vi;}}"
+        "if(vo!==null){if(tmin===null||vo<tmin){tmin=vo;}"
+        "if(tmax===null||vo>tmax){tmax=vo;}}}"
+        "if(tmin===null){tmin=-10;tmax=30;}else{tmin=Math.floor(tmin-1);"
+        "tmax=Math.ceil(tmax+1);if(tmax-tmin<2){tmax=tmin+2;}}"
+        "function yTemp(v){return top+(tmax-v)/(tmax-tmin)*ph;}"
+        "function ySet(v){return top+(100-v)/100*ph;}"
+        "ctx.strokeStyle='#e0e0e0';ctx.lineWidth=1;"
+        "for(var g=0;g<=4;g++){var y=top+g*ph/4;ctx.beginPath();"
+        "ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();"
+        "var tv=tmax-g*(tmax-tmin)/4;ctx.fillStyle='#333';"
+        "ctx.textAlign='right';ctx.textBaseline='middle';"
+        "ctx.fillText(tv.toFixed(1),left-6,y);ctx.textAlign='left';"
+        "ctx.fillText(String(100-g*25),left+pw+6,y);}"
+        "var xl=[left,left+pw/3,left+2*pw/3,left+pw];"
+        "var xlab=['-3 h','-2 h','-1 h','maintenant'];"
+        "ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';"
+        "for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}"
+        "ctx.strokeStyle='#999';ctx.beginPath();ctx.moveTo(left,top);"
+        "ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);"
+        "ctx.lineTo(left+pw,top);ctx.stroke();"
+        "function drawTemp(idx,color){ctx.strokeStyle=color;ctx.lineWidth=2;"
+        "ctx.beginPath();var started=false;for(var i=0;i<samples.length;i++){"
+        "var v=samples[i][idx];if(v===null){started=false;continue;}"
+        "var x=xPos(samples[i][0],left,pw,W);var y=yTemp(v);"
+        "if(!started){ctx.moveTo(x,y);started=true;}else{ctx.lineTo(x,y);}}"
+        "ctx.stroke();}"
+        "drawTemp(1,'#1f77b4');drawTemp(2,'#2ca02c');"
+        "var pts=[];var current=null;var preVal=null;"
+        "for(var e=0;e<events.length;e++){var age=events[e][0];"
+        "var val=events[e][1];if(age<-W){current=val;preVal=val;continue;}"
+        "if(age>0){age=0;}"
+        "if(current===null){current=val;"
+        "pts.push([xPos(age,left,pw,W),ySet(val)]);}"
+        "else if(val!==current){"
+        "pts.push([xPos(age,left,pw,W),ySet(current)]);"
+        "pts.push([xPos(age,left,pw,W),ySet(val)]);current=val;}}"
+        "if(current!==null){if(preVal!==null){"
+        "pts.unshift([left,ySet(preVal)]);}"
+        "pts.push([left+pw,ySet(current)]);}"
+        "if(pts.length>0){ctx.strokeStyle='#d62728';ctx.lineWidth=2;"
+        "ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);"
+        "for(var p=1;p<pts.length;p++){ctx.lineTo(pts[p][0],pts[p][1]);}"
+        "ctx.stroke();}"
+        "ctx.textAlign='left';ctx.textBaseline='middle';"
+        "var lx=left;var ly=14;"
+        "ctx.fillStyle='#1f77b4';ctx.fillRect(lx,ly-1,14,3);"
+        "ctx.fillStyle='#333';ctx.fillText('Intérieur',lx+18,ly);"
+        "lx+=105;ctx.fillStyle='#2ca02c';ctx.fillRect(lx,ly-1,14,3);"
+        "ctx.fillStyle='#333';ctx.fillText('Extérieur',lx+18,ly);"
+        "lx+=105;ctx.fillStyle='#d62728';ctx.fillRect(lx,ly-1,14,3);"
+        "ctx.fillStyle='#333';ctx.fillText('Consigne 0-100',lx+18,ly);"
+        "}"
+        "function refreshHistory(){fetch('/history',{cache:'no-store'})"
+        ".then(function(r){return r.json();}).then(function(d){"
+        "chartData=d;chartWindow=d.window||10800;drawChart();})"
+        ".catch(function(){});}"
+        "setInterval(refreshHistory,30000);refreshHistory();"
         "</script>"
         "</body></html>"
-        % (now_utc, valid_count, last_read_utc, temp_s, hum_s, press_s, ext_html,
-           err, last_sent_setpoint, status_s, elapsed_s)
+        % (now_utc, valid_count, last_read_utc, _fmt2(last_temp),
+           _fmt2(last_hum), _fmt2(last_press), ext_html, err,
+           last_sent_setpoint, status_s, elapsed_s)
     )
     return html
 
@@ -627,7 +854,7 @@ def schedule_command(query):
     # Une nouvelle commande remplace une éventuelle 2e trame en attente.
     pending_group2 = None
     pending_group1 = (mode, setpoint, False)
-    cmd_status = "%s %d%% : commande re&ccedil;ue" % (MODE_NAMES[mode], setpoint)
+    cmd_status = "%s %d%% : commande reçue" % (MODE_NAMES[mode], setpoint)
     return True
 
 
@@ -682,13 +909,21 @@ def handle_http(srv):
             send_http_redirect(conn)
             return
 
-        body = build_page()
-        body_bytes = body.encode("utf-8")
+        if route == "/data":
+            body_bytes = build_data_json().encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        elif route == "/history":
+            body_bytes = build_history_json().encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        else:
+            body_bytes = build_page().encode("utf-8")
+            content_type = "text/html; charset=utf-8"
         header = (
             "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/html; charset=utf-8\r\n"
+            "Content-Type: %s\r\n"
             "Content-Length: %d\r\n"
-            "Connection: close\r\n\r\n" % len(body_bytes)
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n" % (content_type, len(body_bytes))
         )
         conn.sendall(header.encode("utf-8"))
         conn.sendall(body_bytes)
@@ -897,6 +1132,7 @@ def main():
     next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
     led_off_ms = None
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+    next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
 
     while True:
         now_ms = time.ticks_ms()
@@ -959,17 +1195,18 @@ def main():
             pending_group1 = None
             last_sent_setpoint = setpoint
             if is_auto:
-                cmd_status = "Auto %s %d%% : groupe 1/2 envoy&eacute;" % (
+                cmd_status = "Auto %s %d%% : groupe 1/2 envoyé" % (
                     MODE_NAMES[mode], setpoint)
                 print("ERS AUTO GROUP1 mode=%d setpoint=%d battery=%d" % (
                     mode, setpoint, ERS_BATTERY))
             else:
-                cmd_status = "%s %d%% : groupe 1/2 envoy&eacute;" % (
+                cmd_status = "%s %d%% : groupe 1/2 envoyé" % (
                     MODE_NAMES[mode], setpoint)
                 print("ERS GROUP1 mode=%d setpoint=%d battery=%d" % (
                     mode, setpoint, ERS_BATTERY))
             cmd_start_ms = time.ticks_ms()
             last_cmd_start_ms = cmd_start_ms
+            record_setpoint_event(cmd_start_ms, setpoint)
             if not is_auto:
                 # L'auto-répétition est ancrée sur le dernier envoi manuel :
                 # prochains renvois à +10 min, +20 min, +30 min, etc.
@@ -995,12 +1232,12 @@ def main():
                 if ERS_CUT_WIFI_DURING_TX:
                     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
                 if is_auto:
-                    cmd_status = "Auto %s %d%% : envoy&eacute; (2 groupes)" % (
+                    cmd_status = "Auto %s %d%% : envoyé (2 groupes)" % (
                         MODE_NAMES[mode], setpoint)
                     print("ERS AUTO GROUP2 mode=%d setpoint=%d battery=%d" % (
                         mode, setpoint, ERS_BATTERY))
                 else:
-                    cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
+                    cmd_status = "%s %d%% : envoyé (2 groupes)" % (
                         MODE_NAMES[mode], setpoint)
                     print("ERS GROUP2 mode=%d setpoint=%d battery=%d" % (
                         mode, setpoint, ERS_BATTERY))
@@ -1017,6 +1254,14 @@ def main():
         if led_off_ms is not None and time.ticks_diff(time.ticks_ms(), led_off_ms) >= 0:
             led.value(LED_OFF)
             led_off_ms = None
+
+        # Échantillonnage de l'historique graphique toutes les 30 s
+        if time.ticks_diff(time.ticks_ms(), next_history_ms) >= 0:
+            sample_ms = time.ticks_ms()
+            next_history_ms = time.ticks_add(next_history_ms, HISTORY_SAMPLE_MS)
+            if time.ticks_diff(sample_ms, next_history_ms) >= 0:
+                next_history_ms = time.ticks_add(sample_ms, HISTORY_SAMPLE_MS)
+            record_history_sample(sample_ms)
 
         # Reconnexion WiFi périodique si nécessaire
         if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
