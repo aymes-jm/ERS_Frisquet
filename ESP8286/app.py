@@ -1,0 +1,525 @@
+# Test capteur BMP280 / BME280 sur Wemos D1 mini (ESP8266) sous MicroPython
+# -------------------------------------------------------------------------
+# - I2C : SDA = GPIO4 (D2), SCL = GPIO5 (D1)
+# - LED intégrée D1 mini : GPIO2 (D4), active à l'état bas, allumée 200 ms
+#   à chaque lecture
+# - Lecture capteur toutes les 1 seconde
+# - WiFi station : DOMOTIC / Hello!?123
+# - Serveur web HTTP port 80 :
+#     compteur 16 bits des lectures valides (0..65535, rebouclé)
+#     température, humidité (BME280), pression
+# - Sortie série 115200 bauds :
+#     TEMP=17.20,HUM=55.80,PRESS=1011.33   (BME280)
+#     TEMP=17.20,PRESS=1011.33             (BMP280)
+
+from machine import Pin, I2C
+import network
+import socket
+import time
+
+try:
+    import ustruct as struct
+except ImportError:
+    import struct
+
+# --- Configuration ---
+WIFI_SSID = "DOMOTIC"
+WIFI_PASSWORD = "Hello!?123"
+HTTP_PORT = 80
+
+# Découverte automatique par mDNS : http://ers-sensor.local/
+MDNS_HOSTNAME = "ers-sensor"
+MDNS_ADDR = "224.0.0.251"
+MDNS_PORT = 5353
+MDNS_TTL = 120
+
+SDA_PIN = 4
+SCL_PIN = 5
+I2C_FREQ = 100000
+
+# D1 mini : LED intégrée sur GPIO2 (D4), active à l'état bas
+LED_PIN = 2
+LED_ON_MS = 200
+READ_PERIOD_MS = 1000
+
+REG_ID = 0xD0
+REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
+REG_CALIB_H1 = 0xA1   # BME280 uniquement
+REG_CALIB_H2 = 0xE1   # BME280 : 0xE1..0xE7 (7 octets)
+REG_STATUS = 0xF3
+REG_CTRL_HUM = 0xF2
+REG_CTRL_MEAS = 0xF4
+REG_CONFIG = 0xF5
+REG_DATA = 0xF7       # 6 octets (BMP280) ou 8 octets (BME280)
+
+CHIP_NAMES = {
+    0x58: "BMP280",
+    0x60: "BME280",
+}
+
+# --- État global du capteur / page web ---
+valid_count = 0          # compteur 16 bits : 0..65535
+last_temp = None
+last_hum = None
+last_press = None
+last_error = None
+
+
+def _u16(data, i):
+    return data[i] | (data[i + 1] << 8)
+
+
+def _s16(data, i):
+    v = data[i] | (data[i + 1] << 8)
+    return v - 65536 if v >= 32768 else v
+
+
+class BMx280:
+    def __init__(self, i2c, addr, chip_id):
+        self.i2c = i2c
+        self.addr = addr
+        self.chip_id = chip_id
+        self.is_bme = (chip_id == 0x60)
+        self._load_calibration()
+        self.i2c.writeto_mem(self.addr, REG_CONFIG, b"\x00")
+
+    def _read_regs(self, reg, n):
+        return self.i2c.readfrom_mem(self.addr, reg, n)
+
+    def _load_calibration(self):
+        c = self._read_regs(REG_CALIB, 24)
+        self.dig_T1 = _u16(c, 0)
+        self.dig_T2 = _s16(c, 2)
+        self.dig_T3 = _s16(c, 4)
+        self.dig_P1 = _u16(c, 6)
+        self.dig_P2 = _s16(c, 8)
+        self.dig_P3 = _s16(c, 10)
+        self.dig_P4 = _s16(c, 12)
+        self.dig_P5 = _s16(c, 14)
+        self.dig_P6 = _s16(c, 16)
+        self.dig_P7 = _s16(c, 18)
+        self.dig_P8 = _s16(c, 20)
+        self.dig_P9 = _s16(c, 22)
+        self.t_fine = 0
+
+        if self.is_bme:
+            self.dig_H1 = self._read_regs(REG_CALIB_H1, 1)[0]
+            h = self._read_regs(REG_CALIB_H2, 7)
+            self.dig_H2 = _s16(h, 0)
+            self.dig_H3 = h[2]
+
+            h4 = (h[3] << 4) | (h[4] & 0x0F)
+            if h4 & 0x0800:
+                h4 -= 0x1000
+            self.dig_H4 = h4
+
+            h5 = (h[5] << 4) | (h[4] >> 4)
+            if h5 & 0x0800:
+                h5 -= 0x1000
+            self.dig_H5 = h5
+
+            h6 = h[6]
+            if h6 >= 128:
+                h6 -= 256
+            self.dig_H6 = h6
+
+    def _compensate_temperature(self, adc_T):
+        var1 = (adc_T / 16384.0 - self.dig_T1 / 1024.0) * self.dig_T2
+        var2 = ((adc_T / 131072.0 - self.dig_T1 / 8192.0) ** 2) * self.dig_T3
+        self.t_fine = int(var1 + var2)
+        return (var1 + var2) / 5120.0
+
+    def _compensate_pressure(self, adc_P):
+        var1 = self.t_fine / 2.0 - 64000.0
+        var2 = var1 * var1 * self.dig_P6 / 32768.0
+        var2 = var2 + var1 * self.dig_P5 * 2.0
+        var2 = var2 / 4.0 + self.dig_P4 * 65536.0
+        var1 = (self.dig_P3 * var1 * var1 / 524288.0 + self.dig_P2 * var1) / 524288.0
+        var1 = (1.0 + var1 / 32768.0) * self.dig_P1
+        if var1 == 0:
+            return None
+        p = 1048576.0 - adc_P
+        p = (p - var2 / 4096.0) * 6250.0 / var1
+        var1 = self.dig_P9 * p * p / 2147483648.0
+        var2 = p * self.dig_P8 / 32768.0
+        p = p + (var1 + var2 + self.dig_P7) / 16.0
+        return p / 100.0  # hPa
+
+    def _compensate_humidity(self, adc_H):
+        var_H = self.t_fine - 76800.0
+        if var_H == 0.0:
+            return 0.0
+        var_H = (adc_H - (self.dig_H4 * 64.0 + self.dig_H5 / 16384.0 * var_H)) * (
+            self.dig_H2 / 65536.0 * (
+                1.0 + self.dig_H6 / 67108864.0 * var_H *
+                (1.0 + self.dig_H3 / 67108864.0 * var_H)
+            )
+        )
+        var_H = var_H * (1.0 - self.dig_H1 * var_H / 524288.0)
+        if var_H < 0.0:
+            return 0.0
+        if var_H > 100.0:
+            return 100.0
+        return var_H
+
+    def read(self):
+        if self.is_bme:
+            self.i2c.writeto_mem(self.addr, REG_CTRL_HUM, b"\x01")
+        self.i2c.writeto_mem(self.addr, REG_CTRL_MEAS, b"\x25")
+        time.sleep_ms(20)
+
+        n = 8 if self.is_bme else 6
+        data = self._read_regs(REG_DATA, n)
+
+        adc_P = (data[0] << 12) | (data[1] << 4) | (data[2] >> 4)
+        adc_T = (data[3] << 12) | (data[4] << 4) | (data[5] >> 4)
+
+        temp_c = self._compensate_temperature(adc_T)
+        press_hpa = self._compensate_pressure(adc_P)
+        hum_pct = None
+        if self.is_bme:
+            adc_H = (data[6] << 8) | data[7]
+            hum_pct = self._compensate_humidity(adc_H)
+        return temp_c, hum_pct, press_hpa
+
+
+def detect_sensor(i2c):
+    for addr in (0x76, 0x77):
+        try:
+            chip_id = i2c.readfrom_mem(addr, REG_ID, 1)[0]
+            if chip_id in CHIP_NAMES:
+                return addr, chip_id
+        except OSError:
+            pass
+    return None, None
+
+
+def is_valid_measure(temp_c, hum_pct, press_hpa):
+    if temp_c is None or press_hpa is None:
+        return False
+    if temp_c < -40.0 or temp_c > 85.0:
+        return False
+    if press_hpa < 300.0 or press_hpa > 1100.0:
+        return False
+    if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
+        return False
+    return True
+
+
+def connect_wifi(timeout_ms=15000):
+    ap = network.WLAN(network.AP_IF)
+    ap.active(False)
+    sta = network.WLAN(network.STA_IF)
+    sta.active(True)
+    if not sta.isconnected():
+        sta.connect(WIFI_SSID, WIFI_PASSWORD)
+        t0 = time.ticks_ms()
+        while not sta.isconnected():
+            if time.ticks_diff(time.ticks_ms(), t0) > timeout_ms:
+                break
+            time.sleep_ms(100)
+    if sta.isconnected():
+        print("WIFI OK", sta.ifconfig()[0])
+        return sta
+    print("WIFI FAIL")
+    return sta
+
+
+def build_page():
+    if last_temp is None:
+        temp_s = "--"
+    else:
+        temp_s = "%.2f" % last_temp
+    if last_hum is None:
+        hum_s = "--"
+    else:
+        hum_s = "%.2f" % last_hum
+    if last_press is None:
+        press_s = "--"
+    else:
+        press_s = "%.2f" % last_press
+    err = "" if last_error is None else last_error
+    html = (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta http-equiv='refresh' content='5'>"
+        "<title>Capteur BME280</title></head><body>"
+        "<h1>Lectures valides : %d</h1>"
+        "<p>Temp&eacute;rature : %s &deg;C</p>"
+        "<p>Humidit&eacute; : %s %%</p>"
+        "<p>Pression : %s hPa</p>"
+        "<p>Erreur : %s</p>"
+        "</body></html>" % (valid_count, temp_s, hum_s, press_s, err)
+    )
+    return html
+
+
+def handle_http(srv):
+    try:
+        conn, addr = srv.accept()
+    except OSError:
+        return
+    try:
+        conn.settimeout(0.5)
+        try:
+            conn.recv(1024)
+        except Exception:
+            pass
+        body = build_page()
+        body_bytes = body.encode("utf-8")
+        header = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n"
+            "Content-Length: %d\r\n"
+            "Connection: close\r\n\r\n" % len(body_bytes)
+        )
+        conn.sendall(header.encode("utf-8"))
+        conn.sendall(body_bytes)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def start_web_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", HTTP_PORT))
+    srv.listen(2)
+    srv.setblocking(False)
+    return srv
+
+
+def _encode_dns_name(name):
+    out = bytearray()
+    for label in name.split("."):
+        b = label.encode()
+        out.append(len(b))
+        out.extend(b)
+    out.append(0)
+    return bytes(out)
+
+
+def _parse_dns_name(pkt, off):
+    labels = []
+    n = len(pkt)
+    end_off = None
+    jumps = 0
+    while off < n:
+        ln = pkt[off]
+        if ln == 0:
+            off += 1
+            break
+        if (ln & 0xC0) == 0xC0:
+            if off + 1 >= n:
+                return None, off
+            ptr = ((ln & 0x3F) << 8) | pkt[off + 1]
+            if end_off is None:
+                end_off = off + 2
+            off = ptr
+            jumps += 1
+            if jumps > 4:
+                return None, off
+            continue
+        off += 1
+        if off + ln > n:
+            return None, off
+        try:
+            labels.append(pkt[off:off + ln].decode())
+        except Exception:
+            labels.append("")
+        off += ln
+    if end_off is not None:
+        off = end_off
+    return ".".join(labels).lower(), off
+
+
+def build_mdns_response(pkt, ip_bytes):
+    if len(pkt) < 12:
+        return None
+    if pkt[2] & 0x80:  # réponse -> ne pas répondre aux réponses
+        return None
+
+    qid = (pkt[0] << 8) | pkt[1]
+    qdcount = (pkt[4] << 8) | pkt[5]
+    target = (MDNS_HOSTNAME + ".local").lower()
+    off = 12
+    matched = False
+
+    for _ in range(qdcount):
+        name, off = _parse_dns_name(pkt, off)
+        if name is None or off + 4 > len(pkt):
+            break
+        qtype = (pkt[off] << 8) | pkt[off + 1]
+        off += 4
+        if qtype == 1 and name == target:  # A record
+            matched = True
+            break
+
+    if not matched:
+        return None
+
+    qname = _encode_dns_name(target)
+    question = qname + b"\x00\x01\x00\x01"
+    header = struct.pack(">HHHHHH", qid, 0x8400, 1, 1, 0, 0)
+    answer = (
+        b"\xc0\x0c"
+        + b"\x00\x01"
+        + b"\x80\x01"
+        + struct.pack(">IH", MDNS_TTL, 4)
+        + ip_bytes
+    )
+    return header + question + answer
+
+
+def start_mdns(ip_str):
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except Exception:
+            pass
+        sock.bind(("0.0.0.0", MDNS_PORT))
+
+        group = bytes([224, 0, 0, 251])
+        parts = [int(x) for x in ip_str.split(".")]
+        iface = bytes(parts)
+        proto = getattr(socket, "IPPROTO_IP", 0)
+        opt = getattr(socket, "IP_ADD_MEMBERSHIP", 35)
+        sock.setsockopt(proto, opt, group + iface)
+
+        sock.setblocking(False)
+        print("MDNS OK http://%s.local/" % MDNS_HOSTNAME)
+        return sock
+    except Exception as e:
+        print("MDNS ERR", e)
+        return None
+
+
+def handle_mdns(mdns_sock, ip_bytes):
+    if mdns_sock is None:
+        return
+    try:
+        pkt, addr = mdns_sock.recvfrom(512)
+    except OSError:
+        return
+
+    resp = build_mdns_response(pkt, ip_bytes)
+    if resp is None:
+        return
+
+    try:
+        if addr[1] == MDNS_PORT:
+            mdns_sock.sendto(resp, (MDNS_ADDR, MDNS_PORT))
+        else:
+            mdns_sock.sendto(resp, addr)
+    except Exception:
+        try:
+            mdns_sock.sendto(resp, addr)
+        except Exception:
+            pass
+
+
+def main():
+    global valid_count, last_temp, last_hum, last_press, last_error
+
+    # Pull-ups internes pour garder le bus I2C au repos haut même si le
+    # capteur est absent ou débranché (évite un blocage du bus).
+    i2c = I2C(
+        scl=Pin(SCL_PIN, Pin.IN, Pin.PULL_UP),
+        sda=Pin(SDA_PIN, Pin.IN, Pin.PULL_UP),
+        freq=I2C_FREQ,
+    )
+    led = Pin(LED_PIN, Pin.OUT, value=1)  # LED éteinte (active basse)
+
+    sta = connect_wifi()
+    srv = start_web_server()
+    station_ip = sta.ifconfig()[0] if sta.isconnected() else None
+    mdns_sock = None
+    if station_ip is not None and station_ip != "0.0.0.0":
+        mdns_sock = start_mdns(station_ip)
+
+    addr, chip_id = detect_sensor(i2c)
+    sensor = None
+    if addr is not None:
+        sensor = BMx280(i2c, addr, chip_id)
+        print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
+    else:
+        print("ERR SENSOR_NOT_FOUND")
+
+    next_read_ms = time.ticks_ms()
+    led_off_ms = None
+    next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+    while True:
+        now_ms = time.ticks_ms()
+
+        # Serveur web non bloquant
+        handle_http(srv)
+        if mdns_sock is not None:
+            handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
+
+        # Extinction de la LED après 200 ms
+        if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
+            led.value(1)
+            led_off_ms = None
+
+        # Lecture capteur chaque seconde
+        if time.ticks_diff(now_ms, next_read_ms) >= 0:
+            next_read_ms = time.ticks_add(next_read_ms, READ_PERIOD_MS)
+            if time.ticks_diff(now_ms, next_read_ms) >= 0:
+                next_read_ms = time.ticks_add(now_ms, READ_PERIOD_MS)
+
+            led.value(0)  # LED allumée
+            led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
+
+            if sensor is None:
+                addr, chip_id = detect_sensor(i2c)
+                if addr is not None:
+                    sensor = BMx280(i2c, addr, chip_id)
+                    print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
+
+            if sensor is None:
+                last_error = "capteur absent"
+                print("ERR SENSOR_NOT_FOUND")
+            else:
+                try:
+                    temp_c, hum_pct, press_hpa = sensor.read()
+                    if is_valid_measure(temp_c, hum_pct, press_hpa):
+                        valid_count = (valid_count + 1) & 0xFFFF
+                        last_temp = temp_c
+                        last_hum = hum_pct
+                        last_press = press_hpa
+                        last_error = None
+                        if hum_pct is None:
+                            print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+                        else:
+                            print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
+                    else:
+                        last_error = "mesure invalide"
+                        print("ERR INVALID")
+                except Exception as e:
+                    last_error = repr(e)
+                    print("ERR READ", e)
+
+        # Reconnexion WiFi périodique si nécessaire
+        if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
+            print("WIFI reconnect...")
+            sta.disconnect()
+            sta.connect(WIFI_SSID, WIFI_PASSWORD)
+            next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        if sta.isconnected():
+            new_ip = sta.ifconfig()[0]
+            if new_ip != "0.0.0.0" and new_ip != station_ip:
+                station_ip = new_ip
+                if mdns_sock is None:
+                    mdns_sock = start_mdns(station_ip)
+
+        time.sleep_ms(5)
+
+
+main()

@@ -2,8 +2,10 @@
 
 ## Fichiers
 
-- `main.py` — code de test MicroPython du BMP280.
-- `flash_micropython.sh` — installation de MicroPython et copie de `main.py` sur le module.
+- `app.py` — code principal MicroPython (capteur, LED, WiFi, serveur web, mDNS).
+- `main.py` — lanceur minimal (`import app`).
+- `app.mpy` — version précompilée de `app.py` uploadée sur le module (évite un `MemoryError` de compilation sur ESP8266 ; généré par le script).
+- `flash_micropython.sh` — installation de MicroPython, compilation de `app.py`, copie de `app.mpy` et `main.py`.
 - `firmware/` — firmwares MicroPython ESP8266 téléchargés (non versionnés).
 
 ## Câblage BMP280/BME280
@@ -24,6 +26,7 @@ La **LED intégrée du D1 mini** (GPIO2 / D4, active à l'état bas) est allumé
 - WiFi station : **`DOMOTIC`** / mot de passe **`Hello!?123`** (2,4 GHz).
 - Le module affiche son IP sur la sortie série : `WIFI OK 192.168.x.x`.
 - Serveur HTTP sur le **port 80** : page simple avec en tête le **compteur 16 bits des lectures valides** (rebouclé de 65535 à 0), puis température, humidité (BME280) et pression. La page se rafraîchit toutes les 5 s.
+- Découverte automatique par **mDNS** : le module répond au nom **`ers-sensor.local`** → page accessible via `http://ers-sensor.local/` (selon le système client : Avahi/Bonjour, ou résolveur mDNS).
 - Le compteur n'est incrémenté que si la lecture capteur est réussie et dans les plages plausibles (`-40..85 °C`, `300..1100 hPa`, `0..100 %`).
 
 Le code détecte automatiquement le chip ID :
@@ -44,8 +47,11 @@ Le script :
 1. détecte la taille de flash avec `esptool` ;
 2. choisit le firmware adapté (variante 1 Mo pour les modules ESP8285/1 Mo, firmware générique pour ≥ 2 Mo) ;
 3. efface la flash et écrit MicroPython v1.29.0 ;
-4. copie `main.py` sur le module ;
-5. redémarre le module.
+4. compile `app.py` en `app.mpy` avec `mpy-cross` ;
+5. copie `app.mpy` et `main.py` sur le module ;
+6. redémarre le module.
+
+La découverte mDNS est assurée par le module : `http://ers-sensor.local/` (réponse mDNS A vers l'IP du module).
 
 Le code produit alors sur la liaison série (115200 bauds) :
 

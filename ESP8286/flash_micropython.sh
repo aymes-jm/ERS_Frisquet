@@ -12,6 +12,10 @@ MPREMOTE="mpremote"
 if [ -x "$SCRIPT_DIR/../.venv/bin/mpremote" ]; then
   MPREMOTE="$SCRIPT_DIR/../.venv/bin/mpremote"
 fi
+MPY_CROSS="mpy-cross"
+if [ -x "$SCRIPT_DIR/../.venv/bin/mpy-cross" ]; then
+  MPY_CROSS="$SCRIPT_DIR/../.venv/bin/mpy-cross"
+fi
 
 PORT="${1:-}"
 if [ -z "$PORT" ]; then
@@ -55,9 +59,16 @@ esptool --port "$PORT" --chip esp8266 erase-flash
 echo "Écriture de MicroPython..."
 esptool --port "$PORT" --chip esp8266 --baud 115200 write-flash --flash-size detect 0 "$FW"
 
+echo "Précompilation de app.py en app.mpy..."
+if ! command -v "$MPY_CROSS" >/dev/null 2>&1 && [ ! -x "$MPY_CROSS" ]; then
+  echo "Erreur : mpy-cross introuvable (pip install mpy-cross==1.29.0.post2)" >&2
+  exit 1
+fi
+"$MPY_CROSS" -o "$SCRIPT_DIR/app.mpy" "$SCRIPT_DIR/app.py"
+
 sleep 2
-echo "Copie de main.py..."
+echo "Copie de app.mpy et main.py..."
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/app.mpy" :app.mpy
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
-echo "Redémarrage du module..."
 "$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

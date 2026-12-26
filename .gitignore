@@ -20,3 +20,6 @@ __pycache__/
 .secrets
 *.local
 .env
+
+# MicroPython bytecode généré
+*.mpy

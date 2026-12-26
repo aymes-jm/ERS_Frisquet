@@ -4,3 +4,4 @@ scipy==1.18.1
 # Nécessite le paquet système libsoapysdr0.8 + module libHackRFSupport.so
 pyserial==3.5
 mpremote==1.29.0
+mpy-cross==1.29.0.post2
