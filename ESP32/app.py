@@ -16,6 +16,7 @@ import network
 import ntptime
 import socket
 import time
+import ers_tx
 
 try:
     import ustruct as struct
@@ -49,6 +50,11 @@ LED_OFF = 1 if LED_ACTIVE_LOW else 0
 LED_ON_MS = 200
 READ_PERIOD_MS = 1000
 
+# Commande chaudière depuis la page web : batterie toujours OK (0).
+ERS_BATTERY = 0
+ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
+MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
+
 REG_ID = 0xD0
 REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
 REG_CALIB_H1 = 0xA1   # BME280 uniquement
@@ -72,6 +78,11 @@ last_press = None
 last_error = None
 last_read_utc = "--"     # heure UTC de la dernière lecture valide
 ntp_synced = False
+
+# État de la commande ERS déclenchée depuis la page web
+cmd_status = "Aucune commande"
+pending_group1 = None    # (mode, setpoint)
+pending_group2 = None    # (mode, setpoint, deadline_us)
 
 
 def _u16(data, i):
@@ -274,6 +285,12 @@ def build_page():
     else:
         press_s = "%.2f" % last_press
     err = "" if last_error is None else last_error
+    if pending_group2 is not None:
+        rem_us = time.ticks_diff(pending_group2[2], time.ticks_us())
+        rem_s = (rem_us + 999999) // 1000000 if rem_us > 0 else 0
+        status_s = "%s (groupe 2 dans %d s)" % (cmd_status, rem_s)
+    else:
+        status_s = cmd_status
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta http-equiv='refresh' content='5'>"
@@ -284,9 +301,78 @@ def build_page():
         "<p>Humidit&eacute; : %s %%</p>"
         "<p>Pression : %s hPa</p>"
         "<p>Erreur : %s</p>"
-        "</body></html>" % (valid_count, last_read_utc, temp_s, hum_s, press_s, err)
+        "<p>Batterie : OK</p>"
+        "<form method='get' action='/cmd'>"
+        "<label>Mode : <select name='mode'>"
+        "<option value='0'>ECO / r&eacute;duit</option>"
+        "<option value='3'>CONFORT</option>"
+        "<option value='4'>HORS GEL</option>"
+        "</select></label> "
+        "<label>Consigne : <input type='number' name='consigne' "
+        "min='0' max='100' value='20'> %%</label> "
+        "<button type='submit'>Envoyer</button>"
+        "</form>"
+        "<p>Commande : %s</p>"
+        "</body></html>"
+        % (valid_count, last_read_utc, temp_s, hum_s, press_s, err, status_s)
     )
     return html
+
+
+def parse_int(value):
+    try:
+        return int(value)
+    except Exception:
+        return None
+
+
+def schedule_command(query):
+    global pending_group1, pending_group2, cmd_status
+    params = {}
+    for item in query.split("&"):
+        if not item:
+            continue
+        if "=" in item:
+            key, value = item.split("=", 1)
+        else:
+            key, value = item, ""
+        params[key] = value
+
+    mode = parse_int(params.get("mode"))
+    setpoint = parse_int(params.get("consigne"))
+    if mode not in (0, 3, 4):
+        cmd_status = "Erreur : mode invalide"
+        return False
+    if setpoint is None or setpoint < 0 or setpoint > 100:
+        cmd_status = "Erreur : consigne invalide (0..100)"
+        return False
+
+    # Une nouvelle commande remplace une éventuelle 2e trame en attente.
+    pending_group2 = None
+    pending_group1 = (mode, setpoint)
+    cmd_status = "%s %d%% : commande re&ccedil;ue" % (MODE_NAMES[mode], setpoint)
+    return True
+
+
+def send_ers_group(mode, setpoint):
+    tx = ers_tx.ERSTransmitter()
+    try:
+        tx.send_group(mode, setpoint, ERS_BATTERY)
+    finally:
+        tx.close()
+
+
+def send_http_redirect(conn):
+    body = b"Commande enregistree"
+    header = (
+        "HTTP/1.1 303 See Other\r\n"
+        "Location: /\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n\r\n" % len(body)
+    )
+    conn.sendall(header.encode("utf-8"))
+    conn.sendall(body)
 
 
 def handle_http(srv):
@@ -296,10 +382,24 @@ def handle_http(srv):
         return
     try:
         conn.settimeout(0.5)
+        request = b""
         try:
-            conn.recv(1024)
+            request = conn.recv(1024)
         except Exception:
             pass
+        first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+        parts = first_line.split()
+        path = parts[1] if len(parts) > 1 else "/"
+        if "?" in path:
+            route, query = path.split("?", 1)
+        else:
+            route, query = path, ""
+
+        if route == "/cmd":
+            schedule_command(query)
+            send_http_redirect(conn)
+            return
+
         body = build_page()
         body_bytes = body.encode("utf-8")
         header = (
@@ -490,6 +590,7 @@ def handle_mdns(mdns_sock, ip_bytes):
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
+    global cmd_status, pending_group1, pending_group2
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -532,6 +633,37 @@ def main():
         handle_http(srv)
         if mdns_sock is not None:
             handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
+
+        # Commande ERS demandée depuis la page web : groupe 1 puis groupe 2
+        # 30 s plus tard, sans bloquer le serveur web pendant l'attente.
+        if pending_group1 is not None:
+            mode, setpoint = pending_group1
+            pending_group1 = None
+            cmd_start_us = time.ticks_us()
+            send_ers_group(mode, setpoint)
+            pending_group2 = (
+                mode,
+                setpoint,
+                time.ticks_add(cmd_start_us, ERS_COMMAND_INTERVAL_US),
+            )
+            cmd_status = "%s %d%% : groupe 1/2 envoy&eacute;" % (
+                MODE_NAMES[mode],
+                setpoint,
+            )
+            print("ERS GROUP1 mode=%d setpoint=%d battery=%d" % (
+                mode, setpoint, ERS_BATTERY))
+
+        if pending_group2 is not None:
+            mode, setpoint, deadline_us = pending_group2
+            if time.ticks_diff(time.ticks_us(), deadline_us) >= 0:
+                pending_group2 = None
+                send_ers_group(mode, setpoint)
+                cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
+                    MODE_NAMES[mode],
+                    setpoint,
+                )
+                print("ERS GROUP2 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
 
         # Extinction de la LED après 200 ms
         if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
