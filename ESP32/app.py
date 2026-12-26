@@ -65,10 +65,6 @@ MDNS_TTL = 120
 # on utilise network.hostname() au lieu du répondeur maison.
 USE_CUSTOM_MDNS = False
 
-SDA_PIN = 21
-SCL_PIN = 19
-I2C_FREQ = 100000
-
 # LED intégrée ESP32 : GPIO22 sur cette carte, active à l'état bas.
 # Mettre LED_ACTIVE_LOW = False si la LED de votre carte est active à l'état haut.
 LED_PIN = 22
@@ -76,7 +72,6 @@ LED_ACTIVE_LOW = True
 LED_ON = 0 if LED_ACTIVE_LOW else 1
 LED_OFF = 1 if LED_ACTIVE_LOW else 0
 LED_ON_MS = 200
-READ_PERIOD_MS = 1000
 
 # Commande chaudière depuis la page web : batterie toujours OK (0).
 ERS_BATTERY = 0
@@ -86,21 +81,6 @@ ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
 ERS_CUT_WIFI_DURING_TX = False
 AUTO_REPEAT_PERIOD_MS = 10 * 60 * 1000  # renvoi auto toutes les 10 min
 MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
-
-REG_ID = 0xD0
-REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
-REG_CALIB_H1 = 0xA1   # BME280 uniquement
-REG_CALIB_H2 = 0xE1   # BME280 : 0xE1..0xE7 (7 octets)
-REG_STATUS = 0xF3
-REG_CTRL_HUM = 0xF2
-REG_CTRL_MEAS = 0xF4
-REG_CONFIG = 0xF5
-REG_DATA = 0xF7       # 6 octets (BMP280) ou 8 octets (BME280)
-
-CHIP_NAMES = {
-    0x58: "BMP280",
-    0x60: "BME280",
-}
 
 # --- État global du capteur / page web ---
 valid_count = 0          # compteur 16 bits : 0..65535
@@ -145,135 +125,6 @@ cmd_t = array.array('i', [0] * MAX_CMD_EVENTS)
 cmd_sp = array.array('h', [0] * MAX_CMD_EVENTS)
 cmd_head = 0
 cmd_count = 0
-
-
-def _u16(data, i):
-    return data[i] | (data[i + 1] << 8)
-
-
-def _s16(data, i):
-    v = data[i] | (data[i + 1] << 8)
-    return v - 65536 if v >= 32768 else v
-
-
-class BMx280:
-    def __init__(self, i2c, addr, chip_id):
-        self.i2c = i2c
-        self.addr = addr
-        self.chip_id = chip_id
-        self.is_bme = (chip_id == 0x60)
-        self._load_calibration()
-        self.i2c.writeto_mem(self.addr, REG_CONFIG, b"\x00")
-
-    def _read_regs(self, reg, n):
-        return self.i2c.readfrom_mem(self.addr, reg, n)
-
-    def _load_calibration(self):
-        c = self._read_regs(REG_CALIB, 24)
-        self.dig_T1 = _u16(c, 0)
-        self.dig_T2 = _s16(c, 2)
-        self.dig_T3 = _s16(c, 4)
-        self.dig_P1 = _u16(c, 6)
-        self.dig_P2 = _s16(c, 8)
-        self.dig_P3 = _s16(c, 10)
-        self.dig_P4 = _s16(c, 12)
-        self.dig_P5 = _s16(c, 14)
-        self.dig_P6 = _s16(c, 16)
-        self.dig_P7 = _s16(c, 18)
-        self.dig_P8 = _s16(c, 20)
-        self.dig_P9 = _s16(c, 22)
-        self.t_fine = 0
-
-        if self.is_bme:
-            self.dig_H1 = self._read_regs(REG_CALIB_H1, 1)[0]
-            h = self._read_regs(REG_CALIB_H2, 7)
-            self.dig_H2 = _s16(h, 0)
-            self.dig_H3 = h[2]
-
-            h4 = (h[3] << 4) | (h[4] & 0x0F)
-            if h4 & 0x0800:
-                h4 -= 0x1000
-            self.dig_H4 = h4
-
-            h5 = (h[5] << 4) | (h[4] >> 4)
-            if h5 & 0x0800:
-                h5 -= 0x1000
-            self.dig_H5 = h5
-
-            h6 = h[6]
-            if h6 >= 128:
-                h6 -= 256
-            self.dig_H6 = h6
-
-    def _compensate_temperature(self, adc_T):
-        var1 = (adc_T / 16384.0 - self.dig_T1 / 1024.0) * self.dig_T2
-        var2 = ((adc_T / 131072.0 - self.dig_T1 / 8192.0) ** 2) * self.dig_T3
-        self.t_fine = int(var1 + var2)
-        return (var1 + var2) / 5120.0
-
-    def _compensate_pressure(self, adc_P):
-        var1 = self.t_fine / 2.0 - 64000.0
-        var2 = var1 * var1 * self.dig_P6 / 32768.0
-        var2 = var2 + var1 * self.dig_P5 * 2.0
-        var2 = var2 / 4.0 + self.dig_P4 * 65536.0
-        var1 = (self.dig_P3 * var1 * var1 / 524288.0 + self.dig_P2 * var1) / 524288.0
-        var1 = (1.0 + var1 / 32768.0) * self.dig_P1
-        if var1 == 0:
-            return None
-        p = 1048576.0 - adc_P
-        p = (p - var2 / 4096.0) * 6250.0 / var1
-        var1 = self.dig_P9 * p * p / 2147483648.0
-        var2 = p * self.dig_P8 / 32768.0
-        p = p + (var1 + var2 + self.dig_P7) / 16.0
-        return p / 100.0  # hPa
-
-    def _compensate_humidity(self, adc_H):
-        var_H = self.t_fine - 76800.0
-        if var_H == 0.0:
-            return 0.0
-        var_H = (adc_H - (self.dig_H4 * 64.0 + self.dig_H5 / 16384.0 * var_H)) * (
-            self.dig_H2 / 65536.0 * (
-                1.0 + self.dig_H6 / 67108864.0 * var_H *
-                (1.0 + self.dig_H3 / 67108864.0 * var_H)
-            )
-        )
-        var_H = var_H * (1.0 - self.dig_H1 * var_H / 524288.0)
-        if var_H < 0.0:
-            return 0.0
-        if var_H > 100.0:
-            return 100.0
-        return var_H
-
-    def read(self):
-        if self.is_bme:
-            self.i2c.writeto_mem(self.addr, REG_CTRL_HUM, b"\x01")
-        self.i2c.writeto_mem(self.addr, REG_CTRL_MEAS, b"\x25")
-        time.sleep_ms(20)
-
-        n = 8 if self.is_bme else 6
-        data = self._read_regs(REG_DATA, n)
-
-        adc_P = (data[0] << 12) | (data[1] << 4) | (data[2] >> 4)
-        adc_T = (data[3] << 12) | (data[4] << 4) | (data[5] >> 4)
-
-        temp_c = self._compensate_temperature(adc_T)
-        press_hpa = self._compensate_pressure(adc_P)
-        hum_pct = None
-        if self.is_bme:
-            adc_H = (data[6] << 8) | data[7]
-            hum_pct = self._compensate_humidity(adc_H)
-        return temp_c, hum_pct, press_hpa
-
-
-def detect_sensor(i2c):
-    for addr in (0x76, 0x77):
-        try:
-            chip_id = i2c.readfrom_mem(addr, REG_ID, 1)[0]
-            if chip_id in CHIP_NAMES:
-                return addr, chip_id
-        except OSError:
-            pass
-    return None, None
 
 
 def is_valid_measure(temp_c, hum_pct, press_hpa):
@@ -477,6 +328,11 @@ def connect_wifi(timeout_ms=15000):
     ap.active(False)
     sta = network.WLAN(network.STA_IF)
     sta.active(True)
+    try:
+        # Latence WiFi réduite : désactive l'économie d'énergie du modem.
+        sta.config(pm=0)
+    except Exception as e:
+        print("WIFI PM ERR", e)
     if not sta.isconnected():
         sta.connect(WIFI_SSID, WIFI_PASSWORD)
         t0 = time.ticks_ms()
@@ -580,28 +436,39 @@ def _elapsed_text():
     return "%d min %02d s" % (total_s // 60, total_s % 60)
 
 
+def _json_str(value):
+    s = str(value)
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    s = s.replace("\n", "\\n").replace("\r", "\\r")
+    return '"' + s + '"'
+
+
 def build_data_json():
-    return json.dumps({
-        "utc": utc_now_str(),
-        "valid_count": valid_count,
-        "last_read_utc": last_read_utc,
-        "int_temp": _fmt2(last_temp),
-        "int_hum": _fmt2(last_hum),
-        "int_press": _fmt2(last_press),
-        "ext_temp": _fmt2(ext_temp),
-        "ext_unit": _temp_unit_text(ext_temp_unit),
-        "ext_hum": _fmt2(ext_hum),
-        "wind_act": _fmt2(wind_speed_act),
-        "wind_avg": _fmt2(wind_speed_avg),
-        "wind_max": _fmt2(wind_speed_max),
-        "wind_unit": wind_speed_unit or "",
-        "wind_dir": _wind_dir_text(),
-        "ext_last_utc": ext_last_read_utc,
-        "err": "Aucune" if last_error is None else last_error,
-        "status": _status_text(),
-        "elapsed": _elapsed_text(),
-        "last_sent_setpoint": last_sent_setpoint,
-    })
+    # Construction directe sans dict + json.dumps : beaucoup moins d'objets
+    # temporaires qu'un appel par seconde (/data), donc moins de pression GC.
+    err = "Aucune" if last_error is None else last_error
+    return (
+        '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
+        '"int_temp":%s,"int_hum":%s,"int_press":%s,'
+        '"ext_temp":%s,"ext_unit":%s,"ext_hum":%s,'
+        '"wind_act":%s,"wind_avg":%s,"wind_max":%s,'
+        '"wind_unit":%s,"wind_dir":%s,"ext_last_utc":%s,'
+        '"err":%s,"status":%s,"elapsed":%s,"last_sent_setpoint":%d}'
+        % (_json_str(utc_now_str()), valid_count,
+           _json_str(last_read_utc),
+           _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
+           _json_str(_fmt2(last_press)),
+           _json_str(_fmt2(ext_temp)),
+           _json_str(_temp_unit_text(ext_temp_unit)),
+           _json_str(_fmt2(ext_hum)),
+           _json_str(_fmt2(wind_speed_act)),
+           _json_str(_fmt2(wind_speed_avg)),
+           _json_str(_fmt2(wind_speed_max)),
+           _json_str(wind_speed_unit or ""), _json_str(_wind_dir_text()),
+           _json_str(ext_last_read_utc), _json_str(err),
+           _json_str(_status_text()), _json_str(_elapsed_text()),
+           last_sent_setpoint)
+    )
 
 
 def build_history_json():
@@ -933,6 +800,26 @@ def send_http_redirect(conn):
     conn.sendall(body)
 
 
+def send_http_data(conn, data, chunk_size=256):
+    """Envoi non bloquant avec reprise : laisse la pile WiFi/lwIP progresser."""
+    conn.setblocking(False)
+    n = len(data)
+    pos = 0
+    deadline = time.ticks_add(time.ticks_ms(), 8000)
+    while pos < n:
+        try:
+            sent = conn.send(data[pos:pos + chunk_size])
+        except OSError:
+            sent = 0
+        if sent and sent > 0:
+            pos += sent
+            deadline = time.ticks_add(time.ticks_ms(), 8000)
+        else:
+            if time.ticks_diff(time.ticks_ms(), deadline) > 0:
+                raise OSError(110)  # ETIMEDOUT
+            time.sleep_ms(20)
+
+
 def handle_http(srv):
     try:
         conn, addr = srv.accept()
@@ -945,6 +832,7 @@ def handle_http(srv):
             request = conn.recv(1024)
         except Exception:
             pass
+        conn.settimeout(2.0)
         first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
         parts = first_line.split()
         path = parts[1] if len(parts) > 1 else "/"
@@ -962,9 +850,11 @@ def handle_http(srv):
             body_bytes = build_data_json().encode("utf-8")
             content_type = "application/json; charset=utf-8"
         elif route == "/history":
+            gc.collect()
             body_bytes = build_history_json().encode("utf-8")
             content_type = "application/json; charset=utf-8"
         else:
+            gc.collect()
             body_bytes = build_page().encode("utf-8")
             content_type = "text/html; charset=utf-8"
         header = (
@@ -974,10 +864,10 @@ def handle_http(srv):
             "Cache-Control: no-store\r\n"
             "Connection: close\r\n\r\n" % (content_type, len(body_bytes))
         )
-        conn.sendall(header.encode("utf-8"))
-        conn.sendall(body_bytes)
-    except Exception:
-        pass
+        response = header.encode("utf-8") + body_bytes
+        send_http_data(conn, response, 1024)
+    except Exception as e:
+        print("HTTP ERR", repr(e))
     finally:
         try:
             conn.close()
@@ -1182,7 +1072,7 @@ def main():
     led_off_ms = None
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
-    next_gc_ms = time.ticks_add(time.ticks_ms(), 30000)
+    next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
 
     while True:
         now_ms = time.ticks_ms()
@@ -1316,7 +1206,7 @@ def main():
         # Collecte mémoire périodique (serveur web + MQTT + historique)
         if time.ticks_diff(time.ticks_ms(), next_gc_ms) >= 0:
             gc.collect()
-            next_gc_ms = time.ticks_add(time.ticks_ms(), 30000)
+            next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
 
         # Reconnexion WiFi périodique si nécessaire
         if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:

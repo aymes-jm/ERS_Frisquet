@@ -191,13 +191,13 @@ class MQTTClient:
     # messages processed internally.
     def wait_msg(self):
         res = self.sock.read(1)
+        # Toujours rétablir un mode bloquant borné (pas infini) après la
+        # lecture non bloquante, sinon ping()/publish() peuvent lever EAGAIN.
+        self.sock.settimeout(2)
         if res is None:
             return None
         if res == b"":
             raise OSError(-1)
-        # Ne jamais repasser en blocage infini : une trame MQTT partielle
-        # pourrait sinon geler définitivement la boucle principale.
-        self.sock.settimeout(2)
         if res == b"\xd0":  # PINGRESP
             sz = self.sock.read(1)[0]
             assert sz == 0
