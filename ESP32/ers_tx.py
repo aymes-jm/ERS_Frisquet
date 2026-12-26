@@ -1,6 +1,6 @@
 # Émetteur Frisquet ERS pour module ESP32 sous MicroPython
 # --------------------------------------------------------
-# Commande de l'émetteur OOK 433 MHz : GPIO13
+# Commande de l'émetteur OOK 433 MHz : GPIO5
 #
 # Un appel à send_group(mode, setpoint, battery) émet un groupe de 3 trames
 # ERS espacées de 250 ms (début à début), comme le satellite / l'Arduino :
@@ -16,7 +16,7 @@
 from machine import Pin
 import time
 
-TX_PIN = 13
+TX_PIN = 5
 # À calibrer sur ESP32 avec le HackRF si nécessaire pour obtenir 825 us réels.
 HALF_BIT_US = 825
 FRAME_INTERVAL_US = 250000  # 250 ms entre débuts de trames

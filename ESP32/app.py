@@ -1,6 +1,6 @@
 # Test capteur BMP280 / BME280 sur module ESP32 sous MicroPython
 # ------------------------------------------------------------
-# - I2C : SDA = GPIO4, SCL = GPIO5
+# - I2C : SDA = GPIO21, SCL = GPIO19 (GPIO5 est réservé à l'émetteur OOK)
 # - LED intégrée : GPIO22 (active HIGH par défaut), allumée 200 ms à chaque lecture
 # - Lecture capteur toutes les 1 seconde
 # - WiFi station : DOMOTIC / Hello!?123
@@ -33,8 +33,8 @@ MDNS_ADDR = "224.0.0.251"
 MDNS_PORT = 5353
 MDNS_TTL = 120
 
-SDA_PIN = 4
-SCL_PIN = 5
+SDA_PIN = 21
+SCL_PIN = 19
 I2C_FREQ = 100000
 
 # LED intégrée ESP32 : GPIO22 sur cette carte (active HIGH).
@@ -481,8 +481,8 @@ def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
 
-    # Émetteur OOK 433 MHz : DATA sur GPIO13, forcé à LOW au repos
-    tx_off = Pin(13, Pin.OUT, value=0)
+    # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
+    tx_off = Pin(5, Pin.OUT, value=0)
 
     # Pull-ups internes pour garder le bus I2C au repos haut même si le
     # capteur est absent ou débranché (évite un blocage du bus).
