@@ -596,7 +596,7 @@ def build_data_json():
         "wind_unit": wind_speed_unit or "",
         "wind_dir": _wind_dir_text(),
         "ext_last_utc": ext_last_read_utc,
-        "err": "" if last_error is None else last_error,
+        "err": "Aucune" if last_error is None else last_error,
         "status": _status_text(),
         "elapsed": _elapsed_text(),
         "last_sent_setpoint": last_sent_setpoint,
@@ -654,17 +654,53 @@ def build_history_json():
 def build_page():
     now_utc = utc_now_str()
     err = "" if last_error is None else last_error
+    err_s = err if err else "Aucune"
     status_s = _status_text()
     elapsed_s = _elapsed_text()
+    style_css = (
+        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;"
+        "background:#eef2f7;color:#1f2937;margin:0;padding:18px;}"
+        ".wrap{max-width:960px;margin:0 auto;}"
+        "h1{text-align:center;color:#0f4c81;margin:0 0 6px;font-size:28px;}"
+        ".clock{text-align:center;font-size:15px;color:#475569;margin:0 0 16px;}"
+        "h2{font-size:17px;color:#0f4c81;margin:0 0 10px;}"
+        ".card{background:#fff;border-radius:12px;"
+        "box-shadow:0 2px 10px rgba(0,0,0,.08);padding:14px 18px;"
+        "margin-bottom:14px;}"
+        ".line{margin:7px 0;line-height:1.5;font-size:15px;}"
+        ".sub{margin:8px 0 0;color:#64748b;font-size:13px;}"
+        ".val{font-weight:600;color:#0f172a;}"
+        ".err{color:#b91c1c;}"
+        "form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;"
+        "margin:8px 0 12px;}"
+        "label{font-size:14px;}"
+        "select,input{font-size:15px;padding:7px 9px;border:1px solid #cbd5e1;"
+        "border-radius:7px;background:#fff;color:#0f172a;margin-left:4px;}"
+        "input[type=number]{width:80px;}"
+        "button{background:#0f4c81;color:#fff;border:0;border-radius:7px;"
+        "padding:8px 16px;font-size:15px;cursor:pointer;}"
+        "button:hover{background:#0b3a63;}"
+        "canvas{width:100%;max-width:900px;height:auto;display:block;"
+        "margin:0 auto;border-radius:8px;}"
+        "@media(max-width:600px){body{padding:10px;}.card{padding:12px;}"
+        "h1{font-size:23px;}}"
+    )
+    int_html = (
+        "<p class='line'>Intérieur : Température : "
+        "<span class='val' id='int_temp'>%s</span> °C | "
+        "Humidité : <span class='val' id='int_hum'>%s</span> %% | "
+        "Pression : <span class='val' id='int_press'>%s</span> hPa</p>"
+        % (_fmt2(last_temp), _fmt2(last_hum), _fmt2(last_press))
+    )
     ext_html = (
-        "<p>Ext&eacute;rieur : Temp&eacute;rature : "
-        "<span id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
-        "Humidit&eacute; : <span id='ext_hum'>%s</span> %%</p>"
-        "<p>Ext&eacute;rieur : Vent actuel : <span id='wind_act'>%s</span> "
-        "<span id='wind_unit'>%s</span> | Moyen : <span id='wind_avg'>%s</span> | "
-        "Rafale : <span id='wind_max'>%s</span> | Direction : "
-        "<span id='wind_dir'>%s</span></p>"
-        "<p>Derni&egrave;re lecture ext&eacute;rieure UTC : "
+        "<p class='line'>Extérieur : Température : "
+        "<span class='val' id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
+        "Humidité : <span class='val' id='ext_hum'>%s</span> %%</p>"
+        "<p class='line'>Vent : actuel <span class='val' id='wind_act'>%s</span> "
+        "<span id='wind_unit'>%s</span> | moyen <span class='val' id='wind_avg'>%s</span> | "
+        "rafale <span class='val' id='wind_max'>%s</span> | direction "
+        "<span class='val' id='wind_dir'>%s</span></p>"
+        "<p class='sub'>Dernière lecture extérieure UTC : "
         "<span id='ext_last_utc'>%s</span></p>"
         % (_fmt2(ext_temp), _temp_unit_text(ext_temp_unit), _fmt2(ext_hum),
            _fmt2(wind_speed_act), wind_speed_unit, _fmt2(wind_speed_avg),
@@ -672,34 +708,47 @@ def build_page():
     )
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<noscript><meta http-equiv='refresh' content='1'></noscript>"
-        "<title>ERS-SENSOR</title></head><body>"
+        "<title>ERS-SENSOR</title><style>%s</style></head>"
+        "<body><div class='wrap'>"
         "<h1>ERS-SENSOR</h1>"
-        "<p>Heure UTC : <span id='utc'>%s</span></p>"
-        "<p>Lectures valides : <span id='valid_count'>%d</span> | "
-        "Derni&egrave;re lecture UTC : <span id='last_read_utc'>%s</span></p>"
-        "<p>Temp&eacute;rature : <span id='int_temp'>%s</span> &deg;C</p>"
-        "<p>Humidit&eacute; : <span id='int_hum'>%s</span> %%</p>"
-        "<p>Pression : <span id='int_press'>%s</span> hPa</p>"
+        "<p class='clock'>Heure UTC : <span id='utc'>%s</span></p>"
+        "<div class='card'>"
+        "<h2>Environnement intérieur</h2>"
         "%s"
-        "<p>Erreur : <span id='err'>%s</span></p>"
-        "<p>Batterie : OK</p>"
+        "<p class='sub'>Lectures valides : <span id='valid_count'>%d</span> | "
+        "Dernière lecture UTC : <span id='last_read_utc'>%s</span></p>"
+        "</div>"
+        "<div class='card'>"
+        "<h2>Environnement extérieur</h2>"
+        "%s"
+        "</div>"
+        "<div class='card'>"
+        "<h2>État</h2>"
+        "<p class='line'>Erreur : <span id='err' class='err'>%s</span></p>"
+        "<p class='line'>Batterie : <span class='val'>OK</span></p>"
+        "</div>"
+        "<div class='card'>"
+        "<h2>Commande chaudière</h2>"
         "<form method='get' action='/cmd'>"
         "<label>Mode : <select id='mode' name='mode'>"
-        "<option value='0'>ECO / r&eacute;duit</option>"
+        "<option value='0'>ECO / réduit</option>"
         "<option value='3'>CONFORT</option>"
         "<option value='4'>HORS GEL</option>"
-        "</select></label> "
+        "</select></label>"
         "<label>Consigne : <input id='consigne' type='number' name='consigne' "
-        "min='0' max='100' value='%d'> %%</label> "
+        "min='0' max='100' value='%d'> %%</label>"
         "<button type='submit'>Envoyer</button>"
         "</form>"
-        "<p>Commande : <span id='cmd_status'>%s</span></p>"
-        "<p>Temps depuis la derni&egrave;re consigne : "
+        "<p class='line'>Commande : <span id='cmd_status'>%s</span></p>"
+        "<p class='line'>Temps depuis la dernière consigne : "
         "<span id='elapsed'>%s</span></p>"
-        "<h2>Temp&eacute;ratures et consignes (3 derni&egrave;res heures)</h2>"
-        "<canvas id='chart' width='900' height='320' "
-        "style='border:1px solid #ccc;background:#fff'></canvas>"
+        "</div>"
+        "<div class='card'>"
+        "<h2>Températures et consignes (3 dernières heures)</h2>"
+        "<canvas id='chart' width='900' height='320'></canvas>"
+        "</div>"
         "<script>"
         "function setText(id,v){var e=document.getElementById(id);"
         "if(e){e.textContent=v;}}"
@@ -815,10 +864,9 @@ def build_page():
         ".catch(function(){});}"
         "setInterval(refreshHistory,30000);refreshHistory();"
         "</script>"
-        "</body></html>"
-        % (now_utc, valid_count, last_read_utc, _fmt2(last_temp),
-           _fmt2(last_hum), _fmt2(last_press), ext_html, err,
-           last_sent_setpoint, status_s, elapsed_s)
+        "</div></body></html>"
+        % (style_css, now_utc, int_html, valid_count, last_read_utc,
+           ext_html, err_s, last_sent_setpoint, status_s, elapsed_s)
     )
     return html
 
