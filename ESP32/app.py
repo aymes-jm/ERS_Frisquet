@@ -111,6 +111,7 @@ cmd_status = "Aucune commande"
 pending_group1 = None    # (mode, setpoint, is_auto)
 pending_group2 = None    # (mode, setpoint, deadline_us, is_auto)
 last_sent_setpoint = 0   # dernière consigne envoyée, affichée dans le formulaire
+last_sent_mode = 0       # dernier mode envoyé (0=ECO, 3=CONFORT, 4=HORS GEL)
 last_cmd_start_ms = None # T0 du 1er groupe de la dernière commande
 last_manual_mode = None  # dernière commande manuelle (pour l'auto-répétition)
 last_manual_setpoint = 0
@@ -454,7 +455,8 @@ def build_data_json():
         '"ext_temp":%s,"ext_unit":%s,"ext_hum":%s,'
         '"wind_act":%s,"wind_avg":%s,"wind_max":%s,'
         '"wind_unit":%s,"wind_dir":%s,"ext_last_utc":%s,'
-        '"err":%s,"status":%s,"elapsed":%s,"last_sent_setpoint":%d}'
+        '"err":%s,"status":%s,"elapsed":%s,'
+        '"last_sent_setpoint":%d,"last_sent_mode":%d}'
         % (_json_str(utc_now_str()), valid_count,
            _json_str(last_read_utc),
            _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
@@ -468,7 +470,7 @@ def build_data_json():
            _json_str(wind_speed_unit or ""), _json_str(_wind_dir_text()),
            _json_str(ext_last_read_utc), _json_str(err),
            _json_str(_status_text()), _json_str(_elapsed_text()),
-           last_sent_setpoint)
+           last_sent_setpoint, last_sent_mode)
     )
 
 
@@ -549,6 +551,13 @@ def build_page():
         "Pression : <span class='val' id='int_press'>%s</span> hPa</p>"
         % (_fmt2(last_temp), _fmt2(last_hum), _fmt2(last_press))
     )
+    mode_options = []
+    for mode_value, mode_label in ((0, "ECO / réduit"), (3, "CONFORT"), (4, "HORS GEL")):
+        sel = " selected" if mode_value == last_sent_mode else ""
+        mode_options.append(
+            "<option value='%d'%s>%s</option>" % (mode_value, sel, mode_label)
+        )
+    mode_options_html = "".join(mode_options)
     ext_html = (
         "<p class='line'>Extérieur : Température : "
         "<span class='val' id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
@@ -590,9 +599,7 @@ def build_page():
         "<h2>Commande chaudière</h2>"
         "<form method='get' action='/cmd'>"
         "<label>Mode : <select id='mode' name='mode'>"
-        "<option value='0'>ECO / réduit</option>"
-        "<option value='3'>CONFORT</option>"
-        "<option value='4'>HORS GEL</option>"
+        "%s"
         "</select></label>"
         "<label>Consigne : <input id='consigne' type='number' name='consigne' "
         "min='0' max='100' value='%d'> %%</label>"
@@ -608,7 +615,7 @@ def build_page():
         "<script src='/app.js'></script>"
         "</div></body></html>"
         % (now_utc, int_html, valid_count, last_read_utc,
-           ext_html, err_s, last_sent_setpoint, status_s, elapsed_s)
+           ext_html, err_s, mode_options_html, last_sent_setpoint, status_s, elapsed_s)
     )
     return html
 
@@ -952,6 +959,7 @@ def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
     global cmd_status, pending_group1, pending_group2, last_sent_setpoint
+    global last_sent_mode
     global last_cmd_start_ms, last_manual_mode, last_manual_setpoint, next_auto_ms
     global mqtt_event_pending
 
@@ -1039,6 +1047,7 @@ def main():
             mode, setpoint, is_auto = pending_group1
             pending_group1 = None
             last_sent_setpoint = setpoint
+            last_sent_mode = mode
             if is_auto:
                 cmd_status = "Auto %s %d%% : groupe 1/2 envoyé" % (
                     MODE_NAMES[mode], setpoint)
