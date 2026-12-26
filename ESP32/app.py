@@ -32,6 +32,9 @@ MDNS_HOSTNAME = "ers-sensor"
 MDNS_ADDR = "224.0.0.251"
 MDNS_PORT = 5353
 MDNS_TTL = 120
+# Sur ESP32 MicroPython, le répondeur mDNS est intégré (port 5353 déjà occupé) :
+# on utilise network.hostname() au lieu du répondeur maison.
+USE_CUSTOM_MDNS = False
 
 SDA_PIN = 21
 SCL_PIN = 19
@@ -213,6 +216,10 @@ def is_valid_measure(temp_c, hum_pct, press_hpa):
 
 
 def connect_wifi(timeout_ms=15000):
+    try:
+        network.hostname(MDNS_HOSTNAME)
+    except Exception as e:
+        print("MDNS CFG ERR", e)
     ap = network.WLAN(network.AP_IF)
     ap.active(False)
     sta = network.WLAN(network.STA_IF)
@@ -225,7 +232,10 @@ def connect_wifi(timeout_ms=15000):
                 break
             time.sleep_ms(100)
     if sta.isconnected():
-        print("WIFI OK", sta.ifconfig()[0])
+        ip = sta.ifconfig()[0]
+        print("WIFI OK", ip)
+        if not USE_CUSTOM_MDNS:
+            print("MDNS OK http://%s.local/ (natif)" % MDNS_HOSTNAME)
         return sta
     print("WIFI FAIL")
     return sta
@@ -495,7 +505,7 @@ def main():
     srv = start_web_server()
     station_ip = sta.ifconfig()[0] if sta.isconnected() else None
     mdns_sock = None
-    if station_ip is not None and station_ip != "0.0.0.0":
+    if USE_CUSTOM_MDNS and station_ip is not None and station_ip != "0.0.0.0":
         mdns_sock = start_mdns(station_ip)
 
     if sta.isconnected() and sync_ntp():
@@ -579,7 +589,7 @@ def main():
             new_ip = sta.ifconfig()[0]
             if new_ip != "0.0.0.0" and new_ip != station_ip:
                 station_ip = new_ip
-                if mdns_sock is None:
+                if USE_CUSTOM_MDNS and mdns_sock is None:
                     mdns_sock = start_mdns(station_ip)
             if time.ticks_diff(time.ticks_ms(), next_ntp_ms) >= 0:
                 if sync_ntp():

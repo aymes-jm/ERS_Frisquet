@@ -38,6 +38,6 @@ Le script télécharge si besoin `ESP32_GENERIC-20260824-v1.29.0.bin` (MicroPyth
 
 - Lecture BME280/BMP280 toutes les 1 s (adresse `0x76`/`0x77`, chip ID `0x60`/`0x58`), LED allumée 200 ms.
 - WiFi station `DOMOTIC` / `Hello!?123`, serveur HTTP port 80, page `ERS-SENSOR` avec compteur 16 bits, heure UTC NTP de dernière lecture, température/humidité/pression.
-- mDNS `http://ers-sensor.local/`.
+- mDNS natif MicroPython ESP32 configuré via `network.hostname("ers-sensor")` : `http://ers-sensor.local/`.
 - Émetteur ERS : `mpremote connect /dev/ttyUSB0 exec "import ers_tx; ers_tx.test(0, 20, 0)"` (coupe le WiFi pendant l'émission).
 - Timings de l'émetteur à calibrer sur ESP32 avec le HackRF : `HALF_BIT_US` dans `ers_tx.py` (825 µs théoriques).
