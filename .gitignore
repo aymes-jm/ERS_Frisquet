@@ -23,3 +23,8 @@ __pycache__/
 
 # MicroPython bytecode généré
 *.mpy
+
+# Données collectées par pc_monitor
+pc_monitor/data/
+*.sqlite
+*.sqlite-*

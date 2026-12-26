@@ -8,6 +8,7 @@
 - [`arduino_bme280/`](arduino_bme280/) — lecture température/humidité GY-BM 280 (BME280) sur Arduino Uno, sortie RS232 9600 bauds (CSB sur D7, SDO sur D8 pilotés par le sketch).
 - [`ESP8286/`](ESP8286/) — test BMP280 (I2C GPIO4=SDA, GPIO5=SCL) sous MicroPython avec script d'installation du firmware ESP8266.
 - [`ESP32/`](ESP32/) — portage MicroPython complet sur ESP32 (capteur d'environnement via MQTT, web, mDNS, NTP, émetteur ERS GPIO5).
+- [`pc_monitor/`](pc_monitor/) — moniteur PC (SDR HackRF + MQTT, base SQLite) et identification des constantes de temps chauffage/extérieur.
 
 ## Protocole ERS — synthèse
 
