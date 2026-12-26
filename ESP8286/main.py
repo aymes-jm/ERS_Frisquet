@@ -1,12 +1,26 @@
-# Test capteur BMP280 / BME280 sur module ESP8266 / ESP8285 sous MicroPython
+# Test capteur BMP280 / BME280 sur Wemos D1 mini (ESP8266) sous MicroPython
 # -------------------------------------------------------------------------
-# I2C : SDA = GPIO4, SCL = GPIO5
-# Sortie série (REPL MicroPython, 115200 bauds par défaut) :
-#   BMP280 : TEMP=23.45,PRESS=1013.25
-#   BME280 : TEMP=23.45,HUM=45.67,PRESS=1013.25
+# - I2C : SDA = GPIO4 (D2), SCL = GPIO5 (D1)
+# - LED intégrée D1 mini : GPIO2 (D4), active à l'état bas, allumée 200 ms
+#   à chaque lecture
+# - Lecture capteur toutes les 1 seconde
+# - WiFi station : DOMOTIC / Hello!?123
+# - Serveur web HTTP port 80 :
+#     compteur 16 bits des lectures valides (0..65535, rebouclé)
+#     température, humidité (BME280), pression
+# - Sortie série 115200 bauds :
+#     TEMP=17.20,HUM=55.80,PRESS=1011.33   (BME280)
+#     TEMP=17.20,PRESS=1011.33             (BMP280)
 
 from machine import Pin, I2C
+import network
+import socket
 import time
+
+# --- Configuration ---
+WIFI_SSID = "DOMOTIC"
+WIFI_PASSWORD = "Hello!?123"
+HTTP_PORT = 80
 
 SDA_PIN = 4
 SCL_PIN = 5
@@ -18,7 +32,6 @@ LED_ON_MS = 200
 READ_PERIOD_MS = 1000
 
 REG_ID = 0xD0
-REG_RESET = 0xE0
 REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
 REG_CALIB_H1 = 0xA1   # BME280 uniquement
 REG_CALIB_H2 = 0xE1   # BME280 : 0xE1..0xE7 (7 octets)
@@ -26,12 +39,19 @@ REG_STATUS = 0xF3
 REG_CTRL_HUM = 0xF2
 REG_CTRL_MEAS = 0xF4
 REG_CONFIG = 0xF5
-REG_DATA = 0xF7       # 6 octets (BMP280) ou 8 octets (BME280 : + humidité)
+REG_DATA = 0xF7       # 6 octets (BMP280) ou 8 octets (BME280)
 
 CHIP_NAMES = {
     0x58: "BMP280",
     0x60: "BME280",
 }
+
+# --- État global du capteur / page web ---
+valid_count = 0          # compteur 16 bits : 0..65535
+last_temp = None
+last_hum = None
+last_press = None
+last_error = None
 
 
 def _u16(data, i):
@@ -50,7 +70,6 @@ class BMx280:
         self.chip_id = chip_id
         self.is_bme = (chip_id == 0x60)
         self._load_calibration()
-        # Configuration : filtre désactivé
         self.i2c.writeto_mem(self.addr, REG_CONFIG, b"\x00")
 
     def _read_regs(self, reg, n):
@@ -133,9 +152,7 @@ class BMx280:
         return var_H
 
     def read(self):
-        # Mode forcé : température x1, pression x1, humidité x1 (BME280)
         if self.is_bme:
-            # ctrl_hum doit être écrit avant ctrl_meas pour être pris en compte
             self.i2c.writeto_mem(self.addr, REG_CTRL_HUM, b"\x01")
         self.i2c.writeto_mem(self.addr, REG_CTRL_MEAS, b"\x25")
         time.sleep_ms(20)
@@ -166,54 +183,182 @@ def detect_sensor(i2c):
     return None, None
 
 
+def is_valid_measure(temp_c, hum_pct, press_hpa):
+    if temp_c is None or press_hpa is None:
+        return False
+    if temp_c < -40.0 or temp_c > 85.0:
+        return False
+    if press_hpa < 300.0 or press_hpa > 1100.0:
+        return False
+    if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
+        return False
+    return True
+
+
+def connect_wifi(timeout_ms=15000):
+    ap = network.WLAN(network.AP_IF)
+    ap.active(False)
+    sta = network.WLAN(network.STA_IF)
+    sta.active(True)
+    if not sta.isconnected():
+        sta.connect(WIFI_SSID, WIFI_PASSWORD)
+        t0 = time.ticks_ms()
+        while not sta.isconnected():
+            if time.ticks_diff(time.ticks_ms(), t0) > timeout_ms:
+                break
+            time.sleep_ms(100)
+    if sta.isconnected():
+        print("WIFI OK", sta.ifconfig()[0])
+        return sta
+    print("WIFI FAIL")
+    return sta
+
+
+def build_page():
+    if last_temp is None:
+        temp_s = "--"
+    else:
+        temp_s = "%.2f" % last_temp
+    if last_hum is None:
+        hum_s = "--"
+    else:
+        hum_s = "%.2f" % last_hum
+    if last_press is None:
+        press_s = "--"
+    else:
+        press_s = "%.2f" % last_press
+    err = "" if last_error is None else last_error
+    html = (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta http-equiv='refresh' content='5'>"
+        "<title>Capteur BME280</title></head><body>"
+        "<h1>Lectures valides : %d</h1>"
+        "<p>Temp&eacute;rature : %s &deg;C</p>"
+        "<p>Humidit&eacute; : %s %%</p>"
+        "<p>Pression : %s hPa</p>"
+        "<p>Erreur : %s</p>"
+        "</body></html>" % (valid_count, temp_s, hum_s, press_s, err)
+    )
+    return html
+
+
+def handle_http(srv):
+    try:
+        conn, addr = srv.accept()
+    except OSError:
+        return
+    try:
+        conn.settimeout(0.5)
+        try:
+            conn.recv(1024)
+        except Exception:
+            pass
+        body = build_page()
+        body_bytes = body.encode("utf-8")
+        header = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n"
+            "Content-Length: %d\r\n"
+            "Connection: close\r\n\r\n" % len(body_bytes)
+        )
+        conn.sendall(header.encode("utf-8"))
+        conn.sendall(body_bytes)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def start_web_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", HTTP_PORT))
+    srv.listen(2)
+    srv.setblocking(False)
+    return srv
+
+
 def main():
+    global valid_count, last_temp, last_hum, last_press, last_error
+
     i2c = I2C(scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
-
-    addr = None
-    chip_id = None
-    while addr is None:
-        addr, chip_id = detect_sensor(i2c)
-        if addr is None:
-            print("ERR SENSOR_NOT_FOUND scan=%s" % (i2c.scan(),))
-            time.sleep(1)
-
-    print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
-    sensor = BMx280(i2c, addr, chip_id)
-
     led = Pin(LED_PIN, Pin.OUT, value=1)  # LED éteinte (active basse)
-    next_ms = time.ticks_ms()
+
+    sta = connect_wifi()
+    srv = start_web_server()
+
+    addr, chip_id = detect_sensor(i2c)
+    sensor = None
+    if addr is not None:
+        sensor = BMx280(i2c, addr, chip_id)
+        print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
+    else:
+        print("ERR SENSOR_NOT_FOUND scan=%s" % (i2c.scan(),))
+
+    next_read_ms = time.ticks_ms()
+    led_off_ms = None
+    next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
 
     while True:
         now_ms = time.ticks_ms()
-        wait_ms = time.ticks_diff(next_ms, now_ms)
-        if wait_ms > 0:
-            time.sleep_ms(wait_ms)
-        next_ms = time.ticks_add(next_ms, READ_PERIOD_MS)
 
-        t_start = time.ticks_us()
-        led.value(0)  # LED allumée
+        # Serveur web non bloquant
+        handle_http(srv)
 
-        try:
-            temp_c, hum_pct, press_hpa = sensor.read()
-            if press_hpa is None:
-                print("ERR PRESS")
-            elif hum_pct is None:
-                print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+        # Extinction de la LED après 200 ms
+        if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
+            led.value(1)
+            led_off_ms = None
+
+        # Lecture capteur chaque seconde
+        if time.ticks_diff(now_ms, next_read_ms) >= 0:
+            next_read_ms = time.ticks_add(next_read_ms, READ_PERIOD_MS)
+            if time.ticks_diff(now_ms, next_read_ms) >= 0:
+                next_read_ms = time.ticks_add(now_ms, READ_PERIOD_MS)
+
+            led.value(0)  # LED allumée
+            led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
+
+            if sensor is None:
+                addr, chip_id = detect_sensor(i2c)
+                if addr is not None:
+                    sensor = BMx280(i2c, addr, chip_id)
+                    print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
+
+            if sensor is None:
+                last_error = "capteur absent"
+                print("ERR SENSOR_NOT_FOUND scan=%s" % (i2c.scan(),))
             else:
-                print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
-        except Exception as e:
-            print("ERR READ", e)
+                try:
+                    temp_c, hum_pct, press_hpa = sensor.read()
+                    if is_valid_measure(temp_c, hum_pct, press_hpa):
+                        valid_count = (valid_count + 1) & 0xFFFF
+                        last_temp = temp_c
+                        last_hum = hum_pct
+                        last_press = press_hpa
+                        last_error = None
+                        if hum_pct is None:
+                            print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+                        else:
+                            print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
+                    else:
+                        last_error = "mesure invalide"
+                        print("ERR INVALID")
+                except Exception as e:
+                    last_error = repr(e)
+                    print("ERR READ", e)
 
-        # Maintenir la LED allumée 200 ms au total
-        elapsed_ms = time.ticks_diff(time.ticks_us(), t_start) // 1000
-        if elapsed_ms < LED_ON_MS:
-            time.sleep_ms(LED_ON_MS - elapsed_ms)
-        led.value(1)  # LED éteinte
+        # Reconnexion WiFi périodique si nécessaire
+        if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
+            print("WIFI reconnect...")
+            sta.disconnect()
+            sta.connect(WIFI_SSID, WIFI_PASSWORD)
+            next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
 
-        # Si le traitement a dépassé la période, recaler la prochaine échéance
-        now_ms = time.ticks_ms()
-        if time.ticks_diff(now_ms, next_ms) > 0:
-            next_ms = time.ticks_add(now_ms, READ_PERIOD_MS)
+        time.sleep_ms(5)
 
 
 main()

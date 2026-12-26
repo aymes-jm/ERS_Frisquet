@@ -19,6 +19,13 @@ Module **Wemos D1 mini (ESP8266)** :
 
 La **LED intégrée du D1 mini** (GPIO2 / D4, active à l'état bas) est allumée pendant **200 ms** à chaque lecture, avec une période de **1 seconde** entre les lectures.
 
+## WiFi et serveur web
+
+- WiFi station : **`DOMOTIC`** / mot de passe **`Hello!?123`** (2,4 GHz).
+- Le module affiche son IP sur la sortie série : `WIFI OK 192.168.x.x`.
+- Serveur HTTP sur le **port 80** : page simple avec en tête le **compteur 16 bits des lectures valides** (rebouclé de 65535 à 0), puis température, humidité (BME280) et pression. La page se rafraîchit toutes les 5 s.
+- Le compteur n'est incrémenté que si la lecture capteur est réussie et dans les plages plausibles (`-40..85 °C`, `300..1100 hPa`, `0..100 %`).
+
 Le code détecte automatiquement le chip ID :
 
 - **BMP280** (`0x58`) : température + pression → `TEMP=...,PRESS=...` ;
