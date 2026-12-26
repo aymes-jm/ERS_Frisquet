@@ -14,6 +14,7 @@
 
 from machine import Pin
 import array
+import gc
 import network
 import ntptime
 import socket
@@ -1181,6 +1182,7 @@ def main():
     led_off_ms = None
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
+    next_gc_ms = time.ticks_add(time.ticks_ms(), 30000)
 
     while True:
         now_ms = time.ticks_ms()
@@ -1311,6 +1313,11 @@ def main():
                 next_history_ms = time.ticks_add(sample_ms, HISTORY_SAMPLE_MS)
             record_history_sample(sample_ms)
 
+        # Collecte mémoire périodique (serveur web + MQTT + historique)
+        if time.ticks_diff(time.ticks_ms(), next_gc_ms) >= 0:
+            gc.collect()
+            next_gc_ms = time.ticks_add(time.ticks_ms(), 30000)
+
         # Reconnexion WiFi périodique si nécessaire
         if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
             print("WIFI reconnect...")
@@ -1336,4 +1343,34 @@ def main():
         time.sleep_ms(5)
 
 
-main()
+def run_app():
+    """Relance automatiquement l'application en cas d'erreur non gérée."""
+    import sys
+    while True:
+        try:
+            main()
+        except Exception as e:
+            print("APP CRASH", repr(e))
+            try:
+                sys.print_exception(e)
+            except Exception:
+                pass
+            try:
+                with open("/error.log", "w") as f:
+                    f.write(repr(e))
+                    f.write("\n")
+                    try:
+                        sys.print_exception(e, f)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            time.sleep_ms(500)
+            try:
+                import machine
+                machine.reset()
+            except Exception:
+                time.sleep(2)
+
+
+run_app()
