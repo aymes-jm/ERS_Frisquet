@@ -3,6 +3,7 @@
 ## Fichiers
 
 - `app.py` — code principal MicroPython (capteur, LED, WiFi, serveur web, mDNS).
+- `ers_tx.py` — émetteur ERS sur GPIO13 (D7) pour module OOK 433,92 MHz (3 trames espacées de 250 ms ; GPIO15/D8 à GND).
 - `main.py` — lanceur minimal (`import app`).
 - `app.mpy` — version précompilée de `app.py` uploadée sur le module (évite un `MemoryError` de compilation sur ESP8266 ; généré par le script).
 - `flash_micropython.sh` — installation de MicroPython, compilation de `app.py`, copie de `app.mpy` et `main.py`.
