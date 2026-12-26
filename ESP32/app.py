@@ -83,6 +83,7 @@ ntp_synced = False
 cmd_status = "Aucune commande"
 pending_group1 = None    # (mode, setpoint)
 pending_group2 = None    # (mode, setpoint, deadline_us)
+last_sent_setpoint = 0   # dernière consigne envoyée, affichée dans le formulaire
 
 
 def _u16(data, i):
@@ -293,7 +294,7 @@ def build_page():
         status_s = cmd_status
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        "<meta http-equiv='refresh' content='5'>"
+        "<meta id='refresh' http-equiv='refresh' content='5'>"
         "<title>ERS-SENSOR</title></head><body>"
         "<h1>ERS-SENSOR</h1>"
         "<p>Lectures valides : %d | Derni&egrave;re lecture UTC : %s</p>"
@@ -303,18 +304,30 @@ def build_page():
         "<p>Erreur : %s</p>"
         "<p>Batterie : OK</p>"
         "<form method='get' action='/cmd'>"
-        "<label>Mode : <select name='mode'>"
+        "<label>Mode : <select id='mode' name='mode'>"
         "<option value='0'>ECO / r&eacute;duit</option>"
         "<option value='3'>CONFORT</option>"
         "<option value='4'>HORS GEL</option>"
         "</select></label> "
-        "<label>Consigne : <input type='number' name='consigne' "
-        "min='0' max='100' value='20'> %%</label> "
+        "<label>Consigne : <input id='consigne' type='number' name='consigne' "
+        "min='0' max='100' value='%d'> %%</label> "
         "<button type='submit'>Envoyer</button>"
         "</form>"
         "<p>Commande : %s</p>"
+        "<script>"
+        "var m=document.getElementById('refresh');"
+        "if(m){m.parentNode.removeChild(m);}"
+        "var dirty=false;"
+        "var c=document.getElementById('consigne');"
+        "var md=document.getElementById('mode');"
+        "if(c){c.addEventListener('input',function(){dirty=true;});}"
+        "if(md){md.addEventListener('change',function(){dirty=true;});}"
+        "function r(){if(dirty){setTimeout(r,5000);}else{location.reload();}}"
+        "setTimeout(r,5000);"
+        "</script>"
         "</body></html>"
-        % (valid_count, last_read_utc, temp_s, hum_s, press_s, err, status_s)
+        % (valid_count, last_read_utc, temp_s, hum_s, press_s, err,
+           last_sent_setpoint, status_s)
     )
     return html
 
@@ -590,7 +603,7 @@ def handle_mdns(mdns_sock, ip_bytes):
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
-    global cmd_status, pending_group1, pending_group2
+    global cmd_status, pending_group1, pending_group2, last_sent_setpoint
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -639,6 +652,7 @@ def main():
         if pending_group1 is not None:
             mode, setpoint = pending_group1
             pending_group1 = None
+            last_sent_setpoint = setpoint
             cmd_start_us = time.ticks_us()
             send_ers_group(mode, setpoint)
             pending_group2 = (

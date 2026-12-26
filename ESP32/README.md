@@ -38,7 +38,7 @@ Le script télécharge si besoin `ESP32_GENERIC-20260824-v1.29.0.bin` (MicroPyth
 
 - Lecture BME280/BMP280 toutes les 1 s (adresse `0x76`/`0x77`, chip ID `0x60`/`0x58`), LED allumée 200 ms.
 - WiFi station `DOMOTIC` / `Hello!?123`, serveur HTTP port 80, page `ERS-SENSOR` avec compteur 16 bits, heure UTC NTP de dernière lecture, température/humidité/pression.
-- Page web : formulaire de commande chaudière (mode ECO/CONFORT/HORS GEL et consigne 0..100 %, batterie toujours OK). L'envoi déclenche 2 groupes ERS espacés de 30 s sans bloquer le serveur web pendant l'attente.
+- Page web : formulaire de commande chaudière (mode ECO/CONFORT/HORS GEL et consigne 0..100 %, valeur initiale 0 %, dernière consigne envoyée réaffichée sans écraser une saisie en cours, batterie toujours OK). L'envoi déclenche 2 groupes ERS espacés de 30 s sans bloquer le serveur web pendant l'attente.
 - mDNS natif MicroPython ESP32 configuré via `network.hostname("ers-sensor")` : `http://ers-sensor.local/`.
 - Émetteur ERS : `mpremote connect /dev/ttyUSB0 exec "import ers_tx; ers_tx.test(0, 20, 0)"` (le WiFi peut rester actif avec RMT ; `pause_wifi()` reste disponible en option).
 - Timings de l'émetteur : généré par le périphérique **RMT** de l'ESP32 à la résolution 1 µs (demi-bit 825 µs, impulsion longue 1650 µs, gigue ~0,3 µs). Un repli logiciel calibré (`SOFT_HALF_BIT_US = 812`) reste disponible si RMT est indisponible.
