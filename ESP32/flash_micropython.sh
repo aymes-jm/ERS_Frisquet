@@ -38,9 +38,12 @@ echo "Écriture de MicroPython (offset 0x1000)..."
 esptool --port "$PORT" --chip esp32 --baud 460800 write-flash 0x1000 "$FW"
 
 sleep 2
-echo "Copie de app.py, ers_tx.py et main.py..."
+echo "Copie de app.py, ers_tx.py, main.py et umqtt..."
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/app.py" :app.py
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/ers_tx.py" :ers_tx.py
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
+"$MPREMOTE" connect "$PORT" fs mkdir :umqtt || true
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/__init__.py" :umqtt/__init__.py
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/simple.py" :umqtt/simple.py
 "$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

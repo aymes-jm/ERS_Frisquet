@@ -1,8 +1,9 @@
-# Test capteur BMP280 / BME280 sur module ESP32 sous MicroPython
-# ------------------------------------------------------------
-# - I2C : SDA = GPIO21, SCL = GPIO19 (GPIO5 est réservé à l'émetteur OOK)
-# - LED intégrée : GPIO22 (active LOW sur cette carte), allumée 200 ms à chaque lecture
-# - Lecture capteur toutes les 1 seconde
+# Moniteur chaudière ERS / capteur d'environnement intérieur sur ESP32
+# --------------------------------------------------------------------
+# - Capteur d'environnement intérieur via MQTT : 192.168.1.7:1883,
+#   topic "tele/LAMPESALON/SENSOR" (JSON Tasmota BME280/BMP280)
+# - LED intégrée : GPIO22 (active LOW sur cette carte), allumée 200 ms à
+#   chaque mesure valide reçue par MQTT
 # - WiFi station : DOMOTIC / Hello!?123
 # - Serveur web HTTP port 80 :
 #     compteur 16 bits des lectures valides (0..65535, rebouclé)
@@ -11,12 +12,18 @@
 #     TEMP=17.20,HUM=55.80,PRESS=1011.33   (BME280)
 #     TEMP=17.20,PRESS=1011.33             (BMP280)
 
-from machine import Pin, I2C
+from machine import Pin
 import network
 import ntptime
 import socket
 import time
 import ers_tx
+from umqtt.simple import MQTTClient
+
+try:
+    import ujson as json
+except ImportError:
+    import json
 
 try:
     import ustruct as struct
@@ -27,6 +34,16 @@ except ImportError:
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
 HTTP_PORT = 80
+
+# Capteur d'environnement intérieur sur le serveur MQTT
+MQTT_HOST = "192.168.1.7"
+MQTT_PORT = 1883
+MQTT_TOPIC = "tele/LAMPESALON/SENSOR"
+MQTT_TOPIC_BYTES = MQTT_TOPIC.encode()
+MQTT_CLIENT_ID = b"ers-sensor-esp32"
+MQTT_KEEPALIVE = 60
+MQTT_RECONNECT_MS = 5000
+MQTT_PING_MS = 20000
 
 # Découverte automatique par mDNS : http://ers-sensor.local/
 MDNS_HOSTNAME = "ers-sensor"
@@ -79,9 +96,10 @@ valid_count = 0          # compteur 16 bits : 0..65535
 last_temp = None
 last_hum = None
 last_press = None
-last_error = None
+last_error = "en attente MQTT"
 last_read_utc = "--"     # heure UTC de la dernière lecture valide
 ntp_synced = False
+mqtt_event_pending = False  # clignotement LED sur mesure MQTT valide
 
 # État de la commande ERS déclenchée depuis la page web
 cmd_status = "Aucune commande"
@@ -233,6 +251,75 @@ def is_valid_measure(temp_c, hum_pct, press_hpa):
     if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
         return False
     return True
+
+
+def _json_number(obj, keys):
+    for key in keys:
+        try:
+            value = obj.get(key)
+        except Exception:
+            value = None
+        if value is None:
+            continue
+        try:
+            return float(value)
+        except Exception:
+            pass
+    return None
+
+
+def parse_sensor_payload(payload):
+    """Extrait (temp, hum, press) d'un payload JSON Tasmota (BME280/BMP280)."""
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode("utf-8", "replace")
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    candidates = []
+    for key in ("BME280", "BMP280", "BME680", "AM2301", "SHT3X", "DHT22", "Sensor"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            candidates.append(value)
+    candidates.append(data)
+    for sub in candidates:
+        temp = _json_number(sub, ("Temperature", "Temp", "temperature", "temp"))
+        hum = _json_number(sub, ("Humidity", "Hum", "humidity", "hum"))
+        press = _json_number(sub, ("Pressure", "Press", "pressure", "press"))
+        if temp is not None and (hum is not None or press is not None):
+            return temp, hum, press
+    return None
+
+
+def on_mqtt_message(topic, msg):
+    global valid_count, last_temp, last_hum, last_press, last_error
+    global last_read_utc, mqtt_event_pending
+    if topic != MQTT_TOPIC_BYTES:
+        return
+    parsed = parse_sensor_payload(msg)
+    if parsed is None:
+        last_error = "payload MQTT invalide"
+        print("MQTT INVALID", msg)
+        return
+    temp_c, hum_pct, press_hpa = parsed
+    if not is_valid_measure(temp_c, hum_pct, press_hpa):
+        last_error = "mesure MQTT invalide"
+        print("ERR MQTT INVALID", temp_c, hum_pct, press_hpa)
+        return
+    valid_count = (valid_count + 1) & 0xFFFF
+    last_temp = temp_c
+    last_hum = hum_pct
+    last_press = press_hpa
+    last_error = None
+    if ntp_synced:
+        last_read_utc = utc_now_str()
+    mqtt_event_pending = True
+    if hum_pct is None:
+        print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+    else:
+        print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
 
 
 def connect_wifi(timeout_ms=15000):
@@ -634,15 +721,10 @@ def main():
     global last_read_utc, ntp_synced
     global cmd_status, pending_group1, pending_group2, last_sent_setpoint
     global last_cmd_start_ms, last_manual_mode, last_manual_setpoint, next_auto_ms
+    global mqtt_event_pending
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
-
-    # Pull-ups internes pour garder le bus I2C au repos haut même si le
-    # capteur est absent ou débranché (évite un blocage du bus).
-    p_scl = Pin(SCL_PIN, Pin.IN, Pin.PULL_UP)
-    p_sda = Pin(SDA_PIN, Pin.IN, Pin.PULL_UP)
-    i2c = I2C(0, scl=p_scl, sda=p_sda, freq=I2C_FREQ)
     led = Pin(LED_PIN, Pin.OUT, value=LED_OFF)
 
     sta = connect_wifi()
@@ -657,15 +739,9 @@ def main():
         print("NTP OK", utc_now_str())
     next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000 if ntp_synced else 10000)
 
-    addr, chip_id = detect_sensor(i2c)
-    sensor = None
-    if addr is not None:
-        sensor = BMx280(i2c, addr, chip_id)
-        print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
-    else:
-        print("ERR SENSOR_NOT_FOUND")
-
-    next_read_ms = time.ticks_ms()
+    mqtt_client = None
+    next_mqtt_ms = time.ticks_ms()
+    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
     led_off_ms = None
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
 
@@ -676,6 +752,51 @@ def main():
         handle_http(srv)
         if mdns_sock is not None:
             handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
+
+        # Client MQTT : capteur d'environnement intérieur
+        if mqtt_client is None:
+            if sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_mqtt_ms) >= 0:
+                try:
+                    client = MQTTClient(
+                        MQTT_CLIENT_ID, MQTT_HOST,
+                        port=MQTT_PORT, keepalive=MQTT_KEEPALIVE)
+                    client.set_callback(on_mqtt_message)
+                    client.connect(timeout=3)
+                    client.subscribe(MQTT_TOPIC_BYTES)
+                    mqtt_client = client
+                    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+                    if last_temp is None:
+                        last_error = "en attente MQTT"
+                    else:
+                        last_error = None
+                    print("MQTT OK", MQTT_HOST, MQTT_TOPIC)
+                except Exception as e:
+                    mqtt_client = None
+                    last_error = "MQTT: %s" % e
+                    print("MQTT ERR", e)
+                    next_mqtt_ms = time.ticks_add(time.ticks_ms(), MQTT_RECONNECT_MS)
+        else:
+            try:
+                if not sta.isconnected():
+                    raise OSError("WiFi down")
+                mqtt_client.check_msg()
+                if time.ticks_diff(time.ticks_ms(), next_mqtt_ping_ms) >= 0:
+                    mqtt_client.ping()
+                    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+            except Exception as e:
+                print("MQTT LOST", e)
+                try:
+                    mqtt_client.disconnect()
+                except Exception:
+                    pass
+                mqtt_client = None
+                last_error = "MQTT déconnecté"
+                next_mqtt_ms = time.ticks_add(time.ticks_ms(), MQTT_RECONNECT_MS)
+
+        if mqtt_event_pending:
+            mqtt_event_pending = False
+            led.value(LED_ON)
+            led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
 
         # Commande ERS : groupe 1 puis groupe 2 30 s plus tard, sans bloquer
         # le serveur web pendant l'attente.
@@ -739,49 +860,9 @@ def main():
             next_auto_ms = time.ticks_add(next_auto_ms, AUTO_REPEAT_PERIOD_MS)
 
         # Extinction de la LED après 200 ms
-        if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
+        if led_off_ms is not None and time.ticks_diff(time.ticks_ms(), led_off_ms) >= 0:
             led.value(LED_OFF)
             led_off_ms = None
-
-        # Lecture capteur chaque seconde
-        if time.ticks_diff(now_ms, next_read_ms) >= 0:
-            next_read_ms = time.ticks_add(next_read_ms, READ_PERIOD_MS)
-            if time.ticks_diff(now_ms, next_read_ms) >= 0:
-                next_read_ms = time.ticks_add(now_ms, READ_PERIOD_MS)
-
-            led.value(LED_ON)  # LED allumée
-            led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
-
-            if sensor is None:
-                addr, chip_id = detect_sensor(i2c)
-                if addr is not None:
-                    sensor = BMx280(i2c, addr, chip_id)
-                    print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
-
-            if sensor is None:
-                last_error = "capteur absent"
-                print("ERR SENSOR_NOT_FOUND")
-            else:
-                try:
-                    temp_c, hum_pct, press_hpa = sensor.read()
-                    if is_valid_measure(temp_c, hum_pct, press_hpa):
-                        valid_count = (valid_count + 1) & 0xFFFF
-                        last_temp = temp_c
-                        last_hum = hum_pct
-                        last_press = press_hpa
-                        last_error = None
-                        if ntp_synced:
-                            last_read_utc = utc_now_str()
-                        if hum_pct is None:
-                            print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
-                        else:
-                            print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
-                    else:
-                        last_error = "mesure invalide"
-                        print("ERR INVALID")
-                except Exception as e:
-                    last_error = repr(e)
-                    print("ERR READ", e)
 
         # Reconnexion WiFi périodique si nécessaire
         if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
