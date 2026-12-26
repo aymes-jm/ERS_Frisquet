@@ -101,6 +101,29 @@ Le script affiche chaque commande décodée sur la sortie standard et l'ajoute a
 2026-12-23T21:57:51.679580+01:00 | ID=03B9 | trame=0 | mode=confort (3) | consigne=100% | batterie=OK | checksum=OK | brute=00 00 7E ...
 ```
 
+## Émetteur Arduino Uno (test)
+
+Le dossier [`arduino_tx/`](arduino_tx/) contient un sketch Arduino Uno (`arduino_tx/ers_tx/ers_tx.ino`) qui émet un groupe de **3 trames ERS** sur la pin logique **D2**, reliée à un module émetteur OOK 433 MHz.
+
+- **Quartz de test : 433,92 MHz** (et non 433,42 MHz) pour ne pas solliciter la chaudière ni brouiller le satellite propriétaire ; validation avec `ers_monitor.py --freq 433.92e6`.
+- **Interface RS232** : **9600 bauds, 8N1** (8 bits de données, pas de parité, 1 stop), lignes ASCII terminées par `\n` (`\r` ignoré) :
+
+```text
+ERS <mode> <consigne> <batterie>\n
+```
+
+| Paramètre | Valeurs |
+|---|---|
+| `mode` | `0` = éco/réduit, `3` = confort, `4` = hors gel |
+| `consigne` | entier `0` à `100` (%) |
+| `batterie` | `0` = OK, `1` = faible |
+
+Exemple : `ERS 3 55 0`.
+
+Réponses : `ERS_TX READY` au démarrage, `ACK <mode> <consigne> <batterie>` à la réception valide, `DONE ...` après émission, ou `ERR format|mode|consigne|batterie|too_long`.
+
+Détails du câblage et du test : [`arduino_tx/README.md`](arduino_tx/README.md).
+
 Si aucune trame n'est reçue, vérifier :
 1. que le HackRF est bien détecté (`SoapySDR` / `hackrf_info`) ;
 2. que le gain n'est pas trop faible ni en saturation (voir le statut `[status]`) ;
