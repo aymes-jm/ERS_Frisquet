@@ -14,6 +14,7 @@
 
 from machine import Pin, I2C
 import network
+import ntptime
 import socket
 import time
 
@@ -63,6 +64,8 @@ last_temp = None
 last_hum = None
 last_press = None
 last_error = None
+last_read_utc = "--"     # heure UTC de la dernière lecture valide
+ntp_synced = False
 
 
 def _u16(data, i):
@@ -225,6 +228,25 @@ def connect_wifi(timeout_ms=15000):
     return sta
 
 
+def utc_now_str():
+    t = time.gmtime()
+    return "%04d-%02d-%02d %02d:%02d:%02d" % (t[0], t[1], t[2], t[3], t[4], t[5])
+
+
+def sync_ntp():
+    try:
+        ntptime.host = "pool.ntp.org"
+        try:
+            ntptime.timeout = 2
+        except Exception:
+            pass
+        ntptime.settime()
+        return True
+    except Exception as e:
+        print("NTP ERR", e)
+        return False
+
+
 def build_page():
     if last_temp is None:
         temp_s = "--"
@@ -242,13 +264,13 @@ def build_page():
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta http-equiv='refresh' content='5'>"
-        "<title>Capteur BME280</title></head><body>"
-        "<h1>Lectures valides : %d</h1>"
+        "<title>ERS-SENSOR</title></head><body>"
+        "<p>Lectures valides : %d | Derni&egrave;re lecture UTC : %s</p>"
         "<p>Temp&eacute;rature : %s &deg;C</p>"
         "<p>Humidit&eacute; : %s %%</p>"
         "<p>Pression : %s hPa</p>"
         "<p>Erreur : %s</p>"
-        "</body></html>" % (valid_count, temp_s, hum_s, press_s, err)
+        "</body></html>" % (valid_count, last_read_utc, temp_s, hum_s, press_s, err)
     )
     return html
 
@@ -425,6 +447,7 @@ def handle_mdns(mdns_sock, ip_bytes):
 
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
+    global last_read_utc, ntp_synced
 
     # Pull-ups internes pour garder le bus I2C au repos haut même si le
     # capteur est absent ou débranché (évite un blocage du bus).
@@ -441,6 +464,11 @@ def main():
     mdns_sock = None
     if station_ip is not None and station_ip != "0.0.0.0":
         mdns_sock = start_mdns(station_ip)
+
+    if sta.isconnected() and sync_ntp():
+        ntp_synced = True
+        print("NTP OK", utc_now_str())
+    next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000 if ntp_synced else 10000)
 
     addr, chip_id = detect_sensor(i2c)
     sensor = None
@@ -494,6 +522,8 @@ def main():
                         last_hum = hum_pct
                         last_press = press_hpa
                         last_error = None
+                        if ntp_synced:
+                            last_read_utc = utc_now_str()
                         if hum_pct is None:
                             print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
                         else:
@@ -518,6 +548,14 @@ def main():
                 station_ip = new_ip
                 if mdns_sock is None:
                     mdns_sock = start_mdns(station_ip)
+            if time.ticks_diff(time.ticks_ms(), next_ntp_ms) >= 0:
+                if sync_ntp():
+                    if not ntp_synced:
+                        print("NTP OK", utc_now_str())
+                    ntp_synced = True
+                    next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000)
+                else:
+                    next_ntp_ms = time.ticks_add(time.ticks_ms(), 10000)
 
         time.sleep_ms(5)
 

@@ -25,7 +25,8 @@ La **LED intégrée du D1 mini** (GPIO2 / D4, active à l'état bas) est allumé
 
 - WiFi station : **`DOMOTIC`** / mot de passe **`Hello!?123`** (2,4 GHz).
 - Le module affiche son IP sur la sortie série : `WIFI OK 192.168.x.x`.
-- Serveur HTTP sur le **port 80** : page simple avec en tête le **compteur 16 bits des lectures valides** (rebouclé de 65535 à 0), puis température, humidité (BME280) et pression. La page se rafraîchit toutes les 5 s.
+- Mise à l'heure par **NTP** (`pool.ntp.org`) après la connexion WiFi, resynchronisation périodique.
+- Serveur HTTP sur le **port 80** : titre de page **`ERS-SENSOR`** ; page simple avec le **compteur 16 bits des lectures valides** (rebouclé de 65535 à 0) et l'**heure UTC de la dernière lecture** au même format que les infos capteur (paragraphes `<p>`), puis température, humidité (BME280) et pression. La page se rafraîchit toutes les 5 s.
 - Découverte automatique par **mDNS** : le module répond au nom **`ers-sensor.local`** → page accessible via `http://ers-sensor.local/` (selon le système client : Avahi/Bonjour, ou résolveur mDNS).
 - Le compteur n'est incrémenté que si la lecture capteur est réussie et dans les plages plausibles (`-40..85 °C`, `300..1100 hPa`, `0..100 %`).
 
