@@ -376,10 +376,12 @@ def schedule_command(query):
 
 def send_ers_group(mode, setpoint):
     tx = ers_tx.ERSTransmitter()
+    wifi_state = ers_tx.pause_wifi()
     try:
         tx.send_group(mode, setpoint, ERS_BATTERY)
     finally:
         tx.close()
+        ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
 
 
 def send_http_redirect(conn):
@@ -662,6 +664,7 @@ def main():
             last_sent_setpoint = setpoint
             cmd_start_us = time.ticks_us()
             send_ers_group(mode, setpoint)
+            next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
             pending_group2 = (
                 mode,
                 setpoint,
@@ -679,6 +682,7 @@ def main():
             if time.ticks_diff(time.ticks_us(), deadline_us) >= 0:
                 pending_group2 = None
                 send_ers_group(mode, setpoint)
+                next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
                 cmd_status = "%s %d%% : envoy&eacute; (2 groupes)" % (
                     MODE_NAMES[mode],
                     setpoint,

@@ -227,31 +227,60 @@ class ERSTransmitter:
 
 
 def pause_wifi():
-    """Coupe WiFi/AP pendant l'émission pour éviter toute interférence."""
+    """Coupe WiFi/AP pour la durée d'un groupe ERS.
+
+    Retourne (sta_active, ap_active) afin de pouvoir restaurer l'état ensuite.
+    """
+    state = (False, False)
     try:
         import network
         sta = network.WLAN(network.STA_IF)
         ap = network.WLAN(network.AP_IF)
-        if sta.active():
+        state = (sta.active(), ap.active())
+        if state[0]:
             sta.active(False)
-        if ap.active():
+        if state[1]:
             ap.active(False)
+    except Exception:
+        pass
+    return state
+
+
+def resume_wifi(state=None, ssid=None, password=None):
+    """Réactive WiFi/AP après un groupe ; reconnecte si SSID fourni.
+
+    Permet de ne couper le WiFi que pendant l'émission d'un groupe, pas
+    pendant l'intervalle de 30 s entre deux groupes.
+    """
+    try:
+        import network
+        sta_was_active, ap_was_active = state if state is not None else (True, False)
+        sta = network.WLAN(network.STA_IF)
+        ap = network.WLAN(network.AP_IF)
+        if sta_was_active:
+            sta.active(True)
+            if ssid is not None and not sta.isconnected():
+                sta.connect(ssid, password or "")
+        if ap_was_active:
+            ap.active(True)
     except Exception:
         pass
 
 
-def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=False):
-    # Avec RMT, le WiFi peut rester actif pendant l'émission (pas d'impact sur
-    # les impulsions). La coupure reste disponible en option si nécessaire.
-    if pause_wifi_during_tx:
-        pause_wifi()
+def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True,
+         ssid=None, password=None):
+    # Par défaut, le WiFi est coupé pendant l'émission du groupe puis restauré
+    # immédiatement après (reconnexion si ssid/password fournis).
     tx = ERSTransmitter(TX_PIN)
+    state = pause_wifi() if pause_wifi_during_tx else None
     try:
         print("ERS TX: mode=%d setpoint=%d battery=%d" % (mode, setpoint, battery))
         tx.send_group(mode, setpoint, battery)
         print("ERS TX DONE")
     finally:
         tx.close()
+        if pause_wifi_during_tx:
+            resume_wifi(state, ssid, password)
 
 
 if __name__ == "__main__":
