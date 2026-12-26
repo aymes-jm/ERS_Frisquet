@@ -1,0 +1,153 @@
+# Émetteur Frisquet ERS pour module ESP32 sous MicroPython
+# --------------------------------------------------------
+# Commande de l'émetteur OOK 433 MHz : GPIO13
+#
+# Un appel à send_group(mode, setpoint, battery) émet un groupe de 3 trames
+# ERS espacées de 250 ms (début à début), comme le satellite / l'Arduino :
+#   - trame 0 : numéro 0, octet mode = 0x80 | mode, épilogue 0x80
+#   - trame 1 : numéro 1, octet mode = 0x80 | mode, épilogue 0x80
+#   - trame 2 : numéro 2, octet mode = mode,        épilogue 0x00
+# Manchester différentiel, demi-bit 825 us, bit-stuffing octets 4..14.
+#
+# Paramètres : mode 0=éco/réduit, 3=confort, 4=hors gel
+#              setpoint 0..100 (%)
+#              battery 0=OK, 1=faible
+
+from machine import Pin
+import time
+
+TX_PIN = 13
+# À calibrer sur ESP32 avec le HackRF si nécessaire pour obtenir 825 us réels.
+HALF_BIT_US = 825
+FRAME_INTERVAL_US = 250000  # 250 ms entre débuts de trames
+
+BOILER_ID_HIGH = 0x75
+BOILER_ID_LOW = 0x9F
+
+VALID_MODES = (0, 3, 4)
+
+
+def build_frame(frame_index, mode, setpoint, battery):
+    frame = bytearray(16)
+    frame[0] = 0x00
+    frame[1] = 0x00
+    frame[2] = 0x7E
+    frame[3] = BOILER_ID_HIGH
+    frame[4] = BOILER_ID_LOW
+    frame[5] = 0x00
+    frame[6] = 0x20
+    frame[7] = 0x00
+    frame[8] = frame_index
+    if frame_index == 2:
+        frame[9] = mode
+    else:
+        frame[9] = 0x80 | mode
+    frame[10] = setpoint
+    frame[11] = battery
+
+    checksum = (-sum(frame[3:12])) & 0xFFFF
+    frame[12] = checksum >> 8
+    frame[13] = checksum & 0xFF
+
+    frame[14] = 0xFF
+    frame[15] = 0x00 if frame_index == 2 else 0x80
+    return frame
+
+
+class ERSTransmitter:
+    def __init__(self, pin_no=TX_PIN):
+        self.pin = Pin(pin_no, Pin.OUT, value=0)
+        self.state = 0
+        self.bitstuff_count = 0
+
+    def _write_bit(self, bit):
+        # Transition systématique en début de bit
+        self.state ^= 1
+        self.pin.value(self.state)
+        time.sleep_us(HALF_BIT_US)
+
+        # Bit 1 : transition supplémentaire au milieu du bit
+        if bit:
+            self.state ^= 1
+            self.pin.value(self.state)
+        time.sleep_us(HALF_BIT_US)
+
+    def _serialize_byte(self, value, byte_index):
+        for n in range(8):
+            bit = (value >> n) & 1
+            self._write_bit(bit)
+
+            # Bit-stuffing : 0 inséré après cinq 1 consécutifs,
+            # uniquement sur les octets 4 à 14.
+            if 4 <= byte_index <= 14:
+                if bit:
+                    self.bitstuff_count += 1
+                else:
+                    self.bitstuff_count = 0
+                if self.bitstuff_count >= 5:
+                    self._write_bit(0)
+                    self.bitstuff_count = 0
+
+    def send_frame(self, frame):
+        # Même polarité que le satellite réel : premier demi-bit HIGH
+        self.state = 0
+        self.bitstuff_count = 0
+        for byte_index in range(1, 17):
+            self._serialize_byte(frame[byte_index - 1], byte_index)
+        self.pin.value(0)
+        self.state = 0
+        self.bitstuff_count = 0
+
+    def send_group(self, mode=0, setpoint=20, battery=0):
+        if mode not in VALID_MODES:
+            raise ValueError("mode invalide")
+        if not (0 <= setpoint <= 100):
+            raise ValueError("consigne invalide")
+        if battery not in (0, 1):
+            raise ValueError("batterie invalide")
+
+        for idx in range(3):
+            frame = build_frame(idx, mode, setpoint, battery)
+            start_us = time.ticks_us()
+            self.send_frame(frame)
+
+            if idx < 2:
+                deadline = time.ticks_add(start_us, FRAME_INTERVAL_US)
+                while True:
+                    remaining = time.ticks_diff(deadline, time.ticks_us())
+                    if remaining <= 0:
+                        break
+                    if remaining > 2000:
+                        time.sleep_ms(1)
+                    elif remaining > 100:
+                        time.sleep_us(50)
+
+        self.pin.value(0)
+
+
+def pause_wifi():
+    """Coupe WiFi/AP pendant l'émission : les interruptions WiFi sur ESP8266
+    allongent les impulsions et peuvent corrompre les trames."""
+    try:
+        import network
+        sta = network.WLAN(network.STA_IF)
+        ap = network.WLAN(network.AP_IF)
+        if sta.active():
+            sta.active(False)
+        if ap.active():
+            ap.active(False)
+    except Exception:
+        pass
+
+
+def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True):
+    if pause_wifi_during_tx:
+        pause_wifi()
+    tx = ERSTransmitter(TX_PIN)
+    print("ERS TX: mode=%d setpoint=%d battery=%d" % (mode, setpoint, battery))
+    tx.send_group(mode, setpoint, battery)
+    print("ERS TX DONE")
+
+
+if __name__ == "__main__":
+    test()

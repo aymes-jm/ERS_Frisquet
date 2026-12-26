@@ -7,6 +7,7 @@
 - [`arduino_tx/`](arduino_tx/) — émetteur Arduino Uno de test (module 433,92 MHz) et son interface RS232.
 - [`arduino_bme280/`](arduino_bme280/) — lecture température/humidité GY-BM 280 (BME280) sur Arduino Uno, sortie RS232 9600 bauds (CSB sur D7, SDO sur D8 pilotés par le sketch).
 - [`ESP8286/`](ESP8286/) — test BMP280 (I2C GPIO4=SDA, GPIO5=SCL) sous MicroPython avec script d'installation du firmware ESP8266.
+- [`ESP32/`](ESP32/) — portage MicroPython complet sur ESP32 (capteur, web, mDNS, NTP, émetteur ERS GPIO13).
 
 ## Protocole ERS — synthèse
 
