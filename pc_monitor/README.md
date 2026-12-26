@@ -14,8 +14,8 @@ Trois scripts PC Python :
   transfert à partir de la base collectée, avec marges d'erreur.
 - **`gui.py`** — interface graphique Tkinter : démarre/arrête la collecte,
   trace en temps réel l'évolution des trois paramètres (température intérieure,
-  température extérieure, consigne 0–100 %) et affiche l'estimation courante
-  des constantes de temps avec leur marge d'erreur.
+  température extérieure, consigne 0–100 % colorée selon le mode) et affiche
+  l'estimation courante des constantes de temps avec leur marge d'erreur.
 
 ## Interface graphique
 
@@ -30,23 +30,26 @@ La fenêtre permet de :
 - choisir la base SQLite, l'ID chaudière, la période d'échantillonnage et la
   fenêtre temporelle du graphique (3 h, 6 h, 12 h, 24 h, 48 h, tout) ;
 - visualiser les **3 paramètres** : températures intérieure et extérieure sur
-  l'axe gauche (°C), consigne sur l'axe droit (0–100 %) ;
-- afficher l'estimation courante `τ_chauffage ± marge` et
+  l'axe gauche (°C), consigne sur l'axe droit (0–100 %) avec **couleur selon
+  le mode** : orange = ECO/réduit, rouge = CONFORT, bleu = HORS GEL ;
+- afficher l'estimation courante `τ_chauffage ± marge` et/ou
   `τ_extérieur ± marge` (IC 95 %, bootstrap par blocs), les gains, `R²`,
   `RMSE` et la méthode d'estimation.
 
 L'estimation est relancée automatiquement toutes les 30 s (ou via le bouton
-« Réestimer maintenant ») mais **n'est calculée que si les critères de
-disponibilité sont remplis** :
+« Réestimer maintenant »). Elle est évaluée **paramètre par paramètre** dès
+que les conditions sont réunies pour l'un et/ou l'autre :
 
-- au moins **120 points valides** ;
-- au moins **6 h** de données exploitables après la première commande ;
-- au moins **2 changements de consigne** avec une plage ≥ **10 %** ;
-- une variation de température extérieure ≥ **1,0 °C**.
+- conditions communes : au moins **120 points valides** et **6 h** de données
+  exploitables après la première commande ;
+- pour `τ_chauffage` : au moins **2 changements de consigne** avec une plage
+  ≥ **10 %** (et au moins une commande ERS décodée) ;
+- pour `τ_extérieur` : une variation de température extérieure ≥ **1,0 °C**.
 
-Sinon la GUI affiche les critères manquants (ex. « durée exploitable :
-2,4 h / 6,0 h »). Ces seuils sont configurables dans `analyze.py`
-(`--min-points`, `--min-hours`, `--min-setpoint-changes`,
+La GUI peut donc afficher une estimation sur un seul paramètre (l'autre
+indique les critères manquants, par ex. « variation de consigne
+insuffisante ») ou sur les deux. Ces seuils sont configurables dans
+`analyze.py` (`--min-points`, `--min-hours`, `--min-setpoint-changes`,
 `--min-setpoint-range`, `--min-outdoor-range`).
 
 ## Prérequis
@@ -104,9 +107,12 @@ l'analyse.
 ### Tables SQLite
 
 - `samples(ts, indoor_temp, indoor_hum, indoor_press, outdoor_temp, outdoor_hum,
-  outdoor_dew, wind_act, wind_avg, wind_max, wind_dir, wind_dir_deg)`
+  outdoor_dew, wind_act, wind_avg, wind_max, wind_dir, wind_dir_deg,
+  mode_raw, mode_name)` — le mode actif de la dernière consigne ERS est
+  également stocké à chaque échantillon ;
 - `ers_frames(id, ts, boiler_id, frame_num, mode_raw, mode_name, setpoint,
-  battery, checksum_ok, raw)` — chaque trame ERS valide décodée par le SDR.
+  battery, checksum_ok, raw)` — chaque trame ERS valide décodée par le SDR
+  (mode et consigne inclus).
 
 ## Analyse des constantes de temps
 
@@ -138,10 +144,11 @@ sont résolus linéairement). Il affiche :
 - gains, offset, coefficient de détermination `R²`, `RMSE`, conditionnement et
   avertissements éventuels (borne atteinte…).
 
-Par défaut, l'analyse refuse de conclure si les critères de disponibilité ne
-sont pas réunis (mêmes critères que la GUI) et liste les conditions
-manquantes. L'option `--force` permet de passer outre pour une analyse
-exploratoire.
+L'analyse évalue automatiquement chaque paramètre séparément : si les
+variations de consigne manquent mais que la température extérieure varie
+suffisamment, seul `τ_extérieur` est estimé (et inversement). Si aucun des
+deux n'est estimable, le script liste les conditions manquantes. L'option
+`--force` permet de passer outre pour une analyse exploratoire.
 
 Options utiles :
 

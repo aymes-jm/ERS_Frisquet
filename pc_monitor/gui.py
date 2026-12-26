@@ -40,6 +40,21 @@ MONITOR_SCRIPT = HERE / "monitor.py"
 DEFAULT_DB = analyze.DEFAULT_DB
 
 
+MODE_COLORS = {
+    0: "#f59e0b",   # ECO / réduit : orange
+    3: "#dc2626",   # CONFORT : rouge
+    4: "#2563eb",   # HORS GEL : bleu
+}
+MODE_LABELS = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
+
+
+def mode_color(mode_raw):
+    try:
+        return MODE_COLORS.get(int(mode_raw), "#7c3aed")
+    except Exception:
+        return "#7c3aed"
+
+
 class PlotCanvas(tk.Canvas):
     """Graphique Tkinter : températures (°C, axe gauche) + consigne (%, axe droit)."""
 
@@ -65,7 +80,7 @@ class PlotCanvas(tk.Canvas):
         h = max(100, self.winfo_height())
         if w < 200 or h < 150:
             return
-        left, right, top, bottom = 62, 62, 36, 36
+        left, right, top, bottom = 62, 62, 54, 36
         pw = w - left - right
         ph = h - top - bottom
         if pw <= 10 or ph <= 10:
@@ -132,8 +147,6 @@ class PlotCanvas(tk.Canvas):
                              fill="#334155", font=("TkDefaultFont", 9))
 
         self.create_rectangle(left, top, left + pw, top + ph, outline="#94a3b8")
-        self.create_text(left + pw / 2, 8, text="Températures (°C) / Consigne (%)",
-                         anchor="n", fill="#334155", font=("TkDefaultFont", 9))
 
         # températures : segments continus
         def draw_temp(index, color):
@@ -153,53 +166,70 @@ class PlotCanvas(tk.Canvas):
         draw_temp(1, "#1f77b4")  # intérieur
         draw_temp(2, "#2ca02c")  # extérieur
 
-        # consigne en escalier
+        # consigne en escalier, colorée selon le mode actif
         ev = [c for c in self.commands if c["ts"] <= end]
-        if ev:
-            # valeur active au début de la fenêtre
-            active = None
-            for c in ev:
-                if c["ts"] <= start:
-                    active = c["setpoint"]
-                else:
-                    break
-            pts = []
-            current = active
-            if current is not None:
-                pts.extend((left, y_set(current)))
-            for c in ev:
-                ts = float(c["ts"])
-                if ts <= start:
-                    continue
-                val = float(c["setpoint"])
-                if current is None:
-                    current = val
-                    pts.extend((x_of(ts), y_set(val)))
-                    continue
-                if val != current:
-                    pts.extend((x_of(ts), y_set(current)))
-                    pts.extend((x_of(ts), y_set(val)))
-                    current = val
-            if current is not None:
-                if not pts:
-                    pts.extend((left, y_set(current)))
-                pts.extend((left + pw, y_set(current)))
-            if len(pts) >= 4:
-                self.create_line(*pts, fill="#d62728", width=2)
+        states = []
+        for c in ev:
+            state = (int(c.get("mode_raw", 0)), int(c["setpoint"]))
+            if not states or state != states[-1][1]:
+                states.append((float(c["ts"]), state))
+        current = None
+        first_ts = None
+        for ts, state in states:
+            if ts <= start:
+                current = state
+            else:
+                first_ts = ts
+                break
+        if current is not None:
+            x1 = left
+        else:
+            x1 = None
+        for ts, state in states:
+            if ts <= start:
+                continue
+            x = x_of(ts)
+            if current is not None and x1 is not None:
+                self.create_line(
+                    x1, y_set(current[1]), x, y_set(current[1]),
+                    fill=mode_color(current[0]), width=2, capstyle="projecting"
+                )
+                if state != current:
+                    self.create_line(
+                        x, y_set(current[1]), x, y_set(state[1]),
+                        fill=mode_color(state[0]), width=2
+                    )
+            current = state
+            x1 = x
+        if current is not None:
+            if x1 is None:
+                x1 = x_of(first_ts) if first_ts is not None else left + pw
+            self.create_line(
+                x1, y_set(current[1]), left + pw, y_set(current[1]),
+                fill=mode_color(current[0]), width=2, capstyle="projecting"
+            )
 
-        # légende
+        # légende : températures
         lx = left
-        self.create_line(lx, 18, lx + 18, 18, fill="#1f77b4", width=2)
-        self.create_text(lx + 23, 18, text="Intérieur", anchor="w",
+        self.create_line(lx, 14, lx + 18, 14, fill="#1f77b4", width=2)
+        self.create_text(lx + 23, 14, text="Intérieur", anchor="w",
                          fill="#334155", font=("TkDefaultFont", 9))
-        lx += 100
-        self.create_line(lx, 18, lx + 18, 18, fill="#2ca02c", width=2)
-        self.create_text(lx + 23, 18, text="Extérieur", anchor="w",
+        lx += 95
+        self.create_line(lx, 14, lx + 18, 14, fill="#2ca02c", width=2)
+        self.create_text(lx + 23, 14, text="Extérieur", anchor="w",
                          fill="#334155", font=("TkDefaultFont", 9))
-        lx += 100
-        self.create_line(lx, 18, lx + 18, 18, fill="#d62728", width=2)
-        self.create_text(lx + 23, 18, text="Consigne 0–100 %", anchor="w",
+        lx += 95
+        self.create_text(lx, 14, text="Consigne :", anchor="w",
                          fill="#334155", font=("TkDefaultFont", 9))
+        lx += 68
+        # légende : modes de la consigne
+        for mode_val in (0, 3, 4):
+            col = mode_color(mode_val)
+            self.create_line(lx, 34, lx + 18, 34, fill=col, width=3)
+            label = MODE_LABELS[mode_val]
+            self.create_text(lx + 23, 34, text=label, anchor="w",
+                             fill="#334155", font=("TkDefaultFont", 9))
+            lx += 92
 
 
 def _db_plot_data(db_path, window_label, collecting, boiler_id):
@@ -533,29 +563,60 @@ class MonitorGUI:
             self.est_details_var.set(" | ".join(stats))
             return
 
-        tau_h = result["tau_heating_hours"]
-        tau_o = result["tau_outdoor_hours"]
-        mh = result.get("tau_heating_margin_hours", float("nan"))
-        mo = result.get("tau_outdoor_margin_hours", float("nan"))
-        cih = result.get("tau_heating_ci95_hours", [float("nan")] * 2)
-        cio = result.get("tau_outdoor_ci95_hours", [float("nan")] * 2)
-        mh_s = f"± {mh:.2f} h" if isinstance(mh, (int, float)) and math.isfinite(mh) else "± ?"
-        mo_s = f"± {mo:.2f} h" if isinstance(mo, (int, float)) and math.isfinite(mo) else "± ?"
-        self.tau_h_var.set(f"τ chauffage : {tau_h:.2f} h  {mh_s}  "
-                           f"(IC95 {cih[0]:.2f}–{cih[1]:.2f} h)")
-        self.tau_o_var.set(f"τ extérieur : {tau_o:.2f} h  {mo_s}  "
-                           f"(IC95 {cio[0]:.2f}–{cio[1]:.2f} h)")
-        self.est_status_var.set("Estimation disponible")
+        estimated = result.get("estimated", [])
+        heating_ok = "heating" in estimated
+        outdoor_ok = "outdoor" in estimated
+        avail = result.get("availability", {})
+
+        if heating_ok:
+            tau_h = result["tau_heating_hours"]
+            mh = result.get("tau_heating_margin_hours", float("nan"))
+            cih = result.get("tau_heating_ci95_hours", [float("nan")] * 2)
+            mh_s = f"± {mh:.2f} h" if isinstance(mh, (int, float)) and math.isfinite(mh) else "± ?"
+            self.tau_h_var.set(f"τ chauffage : {tau_h:.2f} h  {mh_s}  "
+                               f"(IC95 {cih[0]:.2f}–{cih[1]:.2f} h)")
+        else:
+            reasons = result.get("heating_reasons") or avail.get("heating", {}).get("reasons", [])
+            self.tau_h_var.set("τ chauffage : indisponible — " + " ; ".join(reasons))
+
+        if outdoor_ok:
+            tau_o = result["tau_outdoor_hours"]
+            mo = result.get("tau_outdoor_margin_hours", float("nan"))
+            cio = result.get("tau_outdoor_ci95_hours", [float("nan")] * 2)
+            mo_s = f"± {mo:.2f} h" if isinstance(mo, (int, float)) and math.isfinite(mo) else "± ?"
+            self.tau_o_var.set(f"τ extérieur : {tau_o:.2f} h  {mo_s}  "
+                               f"(IC95 {cio[0]:.2f}–{cio[1]:.2f} h)")
+        else:
+            reasons = result.get("outdoor_reasons") or avail.get("outdoor", {}).get("reasons", [])
+            self.tau_o_var.set("τ extérieur : indisponible — " + " ; ".join(reasons))
+
+        labels = []
+        if heating_ok:
+            labels.append("chauffage")
+        if outdoor_ok:
+            labels.append("extérieur")
+        self.est_status_var.set("Estimation disponible : " + " + ".join(labels))
+        gain_parts = []
+        if heating_ok:
+            gain_parts.append(
+                f"Kh={result['gain_heating_c_per_percent']:.4f} °C/% "
+                f"({result['gain_heating_fullscale_c']:.2f} °C/100 %)"
+            )
+        if outdoor_ok:
+            gain_parts.append(f"Ko={result['gain_outdoor_c_per_c']:.4f} °C/°C")
+        gain_parts.append(f"offset={result['offset_c']:.2f} °C")
+        ci_parts = []
+        for name, label in (("heating", "chauffage"), ("outdoor", "extérieur")):
+            ci = result.get("ci", {}).get(name)
+            if ci:
+                ci_parts.append(f"{label}: {ci.get('method')}")
         details = [
-            f"Gains : Kh={result['gain_heating_c_per_percent']:.4f} °C/% "
-            f"({result['gain_heating_fullscale_c']:.2f} °C/100 %), "
-            f"Ko={result['gain_outdoor_c_per_c']:.4f} °C/°C, "
-            f"offset={result['offset_c']:.2f} °C",
+            "Gains : " + ", ".join(gain_parts),
             f"Qualité : R²={result['r2']:.4f}, RMSE={result['rmse_c']:.3f} °C, "
             f"points={result['n_fit_points']}, "
             f"fenêtre={result['window_start_utc']} → {result['window_end_utc']}",
-            f"Marge : {result.get('ci_method')} "
-            f"| dernière estimation {result.get('generated_utc', '')}",
+            "Marge : " + " | ".join(ci_parts) +
+            f" | dernière estimation {result.get('generated_utc', '')}",
         ]
         if result.get("warnings"):
             details.append("Avertissements : " + " ; ".join(result["warnings"]))

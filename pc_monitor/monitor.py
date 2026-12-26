@@ -269,7 +269,9 @@ CREATE TABLE IF NOT EXISTS samples (
     wind_avg REAL,
     wind_max REAL,
     wind_dir TEXT,
-    wind_dir_deg REAL
+    wind_dir_deg REAL,
+    mode_raw INTEGER,
+    mode_name TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
 CREATE TABLE IF NOT EXISTS ers_frames (
@@ -303,6 +305,8 @@ class StorageWriter(threading.Thread):
         self.sample_count = 0
         self.frame_count = 0
         self.last_command = None
+        self.current_mode_raw = None
+        self.current_mode_name = None
 
     def _connect(self):
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -310,7 +314,22 @@ class StorageWriter(threading.Thread):
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(SCHEMA)
+        # migration douce pour les bases existantes créées avant l'ajout du mode
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(samples)")}
+        if "mode_raw" not in cols:
+            conn.execute("ALTER TABLE samples ADD COLUMN mode_raw INTEGER")
+        if "mode_name" not in cols:
+            conn.execute("ALTER TABLE samples ADD COLUMN mode_name TEXT")
         conn.commit()
+        try:
+            row = conn.execute(
+                "SELECT mode_raw, mode_name FROM ers_frames "
+                "WHERE checksum_ok = 1 ORDER BY ts DESC LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                self.current_mode_raw, self.current_mode_name = row[0], row[1]
+        except Exception:
+            pass
         return conn
 
     def _drain_frames(self, conn):
@@ -341,6 +360,9 @@ class StorageWriter(threading.Thread):
                 ),
             )
             self.frame_count += 1
+            if fields["checksum_ok"]:
+                self.current_mode_raw = fields["mode_raw"]
+                self.current_mode_name = fields["mode_name"]
             self.last_command = {
                 "ts": ts,
                 "boiler_id": fields["boiler_id"],
@@ -359,8 +381,9 @@ class StorageWriter(threading.Thread):
         conn.execute(
             "INSERT OR REPLACE INTO samples "
             "(ts, indoor_temp, indoor_hum, indoor_press, outdoor_temp, outdoor_hum, "
-            "outdoor_dew, wind_act, wind_avg, wind_max, wind_dir, wind_dir_deg) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "outdoor_dew, wind_act, wind_avg, wind_max, wind_dir, wind_dir_deg, "
+            "mode_raw, mode_name) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now,
                 snap.get("indoor_temp"),
@@ -374,6 +397,8 @@ class StorageWriter(threading.Thread):
                 snap.get("wind_max"),
                 snap.get("wind_dir"),
                 snap.get("wind_dir_deg"),
+                self.current_mode_raw,
+                self.current_mode_name,
             ),
         )
         self.sample_count += 1
