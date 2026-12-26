@@ -9,6 +9,11 @@
 #   - trame 2 : numéro 2, octet mode = mode,        épilogue 0x00
 # Manchester différentiel, demi-bit 825 us, bit-stuffing octets 4..14.
 #
+# Le signal est généré par le périphérique RMT de l'ESP32 (résolution 1 us) :
+# impulsions précises sans gigue, contrairement à time.sleep_us() qui ajoute
+# ~23 us par demi-bit et ~13 us de gigue sur ESP32 (débit ~1,6 % trop lent,
+# ce qui faisait rejeter les trames par la chaudière).
+#
 # Paramètres : mode 0=éco/réduit, 3=confort, 4=hors gel
 #              setpoint 0..100 (%)
 #              battery 0=OK, 1=faible
@@ -17,9 +22,11 @@ from machine import Pin
 import time
 
 TX_PIN = 5
-# À calibrer sur ESP32 avec le HackRF si nécessaire pour obtenir 825 us réels.
-HALF_BIT_US = 825
-FRAME_INTERVAL_US = 250000  # 250 ms entre débuts de trames
+HALF_BIT_US = 825            # demi-bit Manchester (protocole ERS / satellite)
+# Repli logiciel uniquement si RMT indisponible : calibré pour que le demi-bit
+# réel (overhead MicroPython inclus) reste proche de celui de l'Arduino.
+SOFT_HALF_BIT_US = 812
+FRAME_INTERVAL_US = 250000   # 250 ms entre débuts de trames
 
 BOILER_ID_HIGH = 0x75
 BOILER_ID_LOW = 0x9F
@@ -54,23 +61,94 @@ def build_frame(frame_index, mode, setpoint, battery):
     return frame
 
 
+def frame_pulse_durations(frame, half_bit_us=HALF_BIT_US):
+    """Retourne la liste des durées (en unités RMT) des niveaux successifs.
+
+    Le signal commence à l'état HIGH et alterne à chaque durée ; il se termine
+    à l'état LOW (idle_level=False du RMT). Les demi-bits consécutifs de même
+    niveau sont fusionnés en une seule impulsion (durées de 1 ou 2 demi-bits).
+    """
+    runs = []  # [niveau, nombre_de_demi_bits]
+    state = 0
+    bitstuff_count = 0
+
+    def add_cell(level):
+        if runs and runs[-1][0] == level:
+            runs[-1][1] += 1
+        else:
+            runs.append([level, 1])
+
+    for byte_index in range(1, 17):
+        value = frame[byte_index - 1]
+        for n in range(8):
+            bit = (value >> n) & 1
+
+            # Transition systématique en début de bit
+            state ^= 1
+            add_cell(state)
+
+            # Bit 1 : transition supplémentaire au milieu du bit
+            if bit:
+                state ^= 1
+            add_cell(state)
+
+            # Bit-stuffing : 0 inséré après cinq 1 consécutifs (octets 4..14)
+            if 4 <= byte_index <= 14:
+                if bit:
+                    bitstuff_count += 1
+                else:
+                    bitstuff_count = 0
+                if bitstuff_count >= 5:
+                    # writeBit(0)
+                    state ^= 1
+                    add_cell(state)
+                    add_cell(state)
+                    bitstuff_count = 0
+
+    return [cells * half_bit_us for _, cells in runs]
+
+
 class ERSTransmitter:
-    def __init__(self, pin_no=TX_PIN):
+    def __init__(self, pin_no=TX_PIN, use_rmt=True):
+        self.pin_no = pin_no
         self.pin = Pin(pin_no, Pin.OUT, value=0)
         self.state = 0
         self.bitstuff_count = 0
+        self.half_bit_us = SOFT_HALF_BIT_US
+        self._rmt = None
+        if use_rmt:
+            try:
+                import esp32
+                self._rmt = esp32.RMT(
+                    pin=self.pin,
+                    resolution_hz=1000000,  # 1 tick = 1 us
+                    idle_level=False,
+                    num_symbols=192,        # assez pour une trame complète (~174 impulsions)
+                )
+                self.half_bit_us = HALF_BIT_US
+            except Exception as e:
+                print("RMT indisponible, repli logiciel:", e)
+                self._rmt = None
+                self.pin = Pin(pin_no, Pin.OUT, value=0)
 
+    # --- Émission par RMT (chemin normal ESP32) ---
+    def _send_frame_rmt(self, frame):
+        durations = frame_pulse_durations(frame, HALF_BIT_US)
+        self._rmt.write_pulses(durations, True)
+        self._rmt.wait_done(timeout=-1)
+
+    # --- Repli logiciel (si RMT indisponible) ---
     def _write_bit(self, bit):
         # Transition systématique en début de bit
         self.state ^= 1
         self.pin.value(self.state)
-        time.sleep_us(HALF_BIT_US)
+        time.sleep_us(self.half_bit_us)
 
         # Bit 1 : transition supplémentaire au milieu du bit
         if bit:
             self.state ^= 1
             self.pin.value(self.state)
-        time.sleep_us(HALF_BIT_US)
+        time.sleep_us(self.half_bit_us)
 
     def _serialize_byte(self, value, byte_index):
         for n in range(8):
@@ -89,6 +167,9 @@ class ERSTransmitter:
                     self.bitstuff_count = 0
 
     def send_frame(self, frame):
+        if self._rmt is not None:
+            self._send_frame_rmt(frame)
+            return
         # Même polarité que le satellite réel : premier demi-bit HIGH
         self.state = 0
         self.bitstuff_count = 0
@@ -122,12 +203,21 @@ class ERSTransmitter:
                     elif remaining > 100:
                         time.sleep_us(50)
 
-        self.pin.value(0)
+        if self._rmt is None:
+            self.pin.value(0)
+
+    def close(self):
+        if self._rmt is not None:
+            try:
+                self._rmt.deinit()
+            except Exception:
+                pass
+            self._rmt = None
+        self.pin = Pin(self.pin_no, Pin.OUT, value=0)
 
 
 def pause_wifi():
-    """Coupe WiFi/AP pendant l'émission : les interruptions WiFi sur ESP8266
-    allongent les impulsions et peuvent corrompre les trames."""
+    """Coupe WiFi/AP pendant l'émission pour éviter toute interférence."""
     try:
         import network
         sta = network.WLAN(network.STA_IF)
@@ -144,9 +234,12 @@ def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True):
     if pause_wifi_during_tx:
         pause_wifi()
     tx = ERSTransmitter(TX_PIN)
-    print("ERS TX: mode=%d setpoint=%d battery=%d" % (mode, setpoint, battery))
-    tx.send_group(mode, setpoint, battery)
-    print("ERS TX DONE")
+    try:
+        print("ERS TX: mode=%d setpoint=%d battery=%d" % (mode, setpoint, battery))
+        tx.send_group(mode, setpoint, battery)
+        print("ERS TX DONE")
+    finally:
+        tx.close()
 
 
 if __name__ == "__main__":

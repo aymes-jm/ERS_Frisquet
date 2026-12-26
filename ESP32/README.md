@@ -5,7 +5,7 @@ Portage du code MicroPython de l'ESP8266 vers un module **ESP32** (MicroPython v
 ## Fichiers
 
 - `app.py` — code principal (capteur I2C, LED, WiFi, serveur web, mDNS, NTP, compteur 16 bits).
-- `ers_tx.py` — émetteur ERS sur GPIO13 (3 trames espacées de 250 ms).
+- `ers_tx.py` — émetteur ERS sur GPIO5 (3 trames espacées de 250 ms, génération RMT).
 - `main.py` — lanceur `import app`.
 - `flash_micropython.sh` — efface/flashe MicroPython ESP32 et copie les 3 fichiers.
 - `firmware/` — firmware MicroPython ESP32 générique (non versionné).
@@ -40,4 +40,4 @@ Le script télécharge si besoin `ESP32_GENERIC-20260824-v1.29.0.bin` (MicroPyth
 - WiFi station `DOMOTIC` / `Hello!?123`, serveur HTTP port 80, page `ERS-SENSOR` avec compteur 16 bits, heure UTC NTP de dernière lecture, température/humidité/pression.
 - mDNS natif MicroPython ESP32 configuré via `network.hostname("ers-sensor")` : `http://ers-sensor.local/`.
 - Émetteur ERS : `mpremote connect /dev/ttyUSB0 exec "import ers_tx; ers_tx.test(0, 20, 0)"` (coupe le WiFi pendant l'émission).
-- Timings de l'émetteur à calibrer sur ESP32 avec le HackRF : `HALF_BIT_US` dans `ers_tx.py` (825 µs théoriques).
+- Timings de l'émetteur : généré par le périphérique **RMT** de l'ESP32 à la résolution 1 µs (demi-bit 825 µs, impulsion longue 1650 µs, gigue ~0,3 µs). Un repli logiciel calibré (`SOFT_HALF_BIT_US = 812`) reste disponible si RMT est indisponible.
