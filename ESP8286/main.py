@@ -12,6 +12,11 @@ SDA_PIN = 4
 SCL_PIN = 5
 I2C_FREQ = 100000
 
+# D1 mini : LED intégrée sur GPIO2 (D4), active à l'état bas
+LED_PIN = 2
+LED_ON_MS = 200
+READ_PERIOD_MS = 1000
+
 REG_ID = 0xD0
 REG_RESET = 0xE0
 REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
@@ -175,7 +180,19 @@ def main():
     print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
     sensor = BMx280(i2c, addr, chip_id)
 
+    led = Pin(LED_PIN, Pin.OUT, value=1)  # LED éteinte (active basse)
+    next_ms = time.ticks_ms()
+
     while True:
+        now_ms = time.ticks_ms()
+        wait_ms = time.ticks_diff(next_ms, now_ms)
+        if wait_ms > 0:
+            time.sleep_ms(wait_ms)
+        next_ms = time.ticks_add(next_ms, READ_PERIOD_MS)
+
+        t_start = time.ticks_us()
+        led.value(0)  # LED allumée
+
         try:
             temp_c, hum_pct, press_hpa = sensor.read()
             if press_hpa is None:
@@ -186,7 +203,17 @@ def main():
                 print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
         except Exception as e:
             print("ERR READ", e)
-        time.sleep(1)
+
+        # Maintenir la LED allumée 200 ms au total
+        elapsed_ms = time.ticks_diff(time.ticks_us(), t_start) // 1000
+        if elapsed_ms < LED_ON_MS:
+            time.sleep_ms(LED_ON_MS - elapsed_ms)
+        led.value(1)  # LED éteinte
+
+        # Si le traitement a dépassé la période, recaler la prochaine échéance
+        now_ms = time.ticks_ms()
+        if time.ticks_diff(now_ms, next_ms) > 0:
+            next_ms = time.ticks_add(now_ms, READ_PERIOD_MS)
 
 
 main()

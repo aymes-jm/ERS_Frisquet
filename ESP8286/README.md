@@ -6,16 +6,18 @@
 - `flash_micropython.sh` — installation de MicroPython et copie de `main.py` sur le module.
 - `firmware/` — firmwares MicroPython ESP8266 téléchargés (non versionnés).
 
-## Câblage BMP280
+## Câblage BMP280/BME280
 
-| BMP280 | ESP8266 / ESP8285 |
+Module **Wemos D1 mini (ESP8266)** :
+
+| Capteur | D1 mini |
 |---|---|
-| SDA | GPIO4 |
-| SCL | GPIO5 |
+| SDA | D2 (GPIO4) |
+| SCL | D1 (GPIO5) |
 | VCC | 3,3 V |
 | GND | GND |
 
-(Sur une carte type Wemos D1 mini : GPIO4 = D2 et GPIO5 = D1.)
+La **LED intégrée du D1 mini** (GPIO2 / D4, active à l'état bas) est allumée pendant **200 ms** à chaque lecture, avec une période de **1 seconde** entre les lectures.
 
 Le code détecte automatiquement le chip ID :
 
