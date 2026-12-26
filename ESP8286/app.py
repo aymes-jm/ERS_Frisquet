@@ -265,6 +265,7 @@ def build_page():
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta http-equiv='refresh' content='5'>"
         "<title>ERS-SENSOR</title></head><body>"
+        "<h1>ERS-SENSOR</h1>"
         "<p>Lectures valides : %d | Derni&egrave;re lecture UTC : %s</p>"
         "<p>Temp&eacute;rature : %s &deg;C</p>"
         "<p>Humidit&eacute; : %s %%</p>"
