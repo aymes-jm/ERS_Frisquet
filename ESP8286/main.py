@@ -296,7 +296,7 @@ def main():
         sensor = BMx280(i2c, addr, chip_id)
         print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
     else:
-        print("ERR SENSOR_NOT_FOUND scan=%s" % (i2c.scan(),))
+        print("ERR SENSOR_NOT_FOUND")
 
     next_read_ms = time.ticks_ms()
     led_off_ms = None
@@ -330,7 +330,7 @@ def main():
 
             if sensor is None:
                 last_error = "capteur absent"
-                print("ERR SENSOR_NOT_FOUND scan=%s" % (i2c.scan(),))
+                print("ERR SENSOR_NOT_FOUND")
             else:
                 try:
                     temp_c, hum_pct, press_hpa = sensor.read()
