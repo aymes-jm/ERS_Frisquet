@@ -50,8 +50,10 @@ DEFAULT_LO_OFFSET_HZ = 200_000.0  # décalage LO pour éliminer l'offset DC du H
 
 HALF_BIT_S = 825e-6  # demi-bit Manchester différentiel
 # Fenêtres de tolérance pour les impulsions (en secondes)
-SHORT_MIN_S, SHORT_MAX_S = 500e-6, 1_160e-6   # ~1 demi-bit
-LONG_MIN_S, LONG_MAX_S = 1_200e-6, 2_200e-6   # ~2 demi-bits
+# Fenêtres élargies pour accepter les émetteurs OOK dont le délai de démarrage
+# raccourcit les impulsions hautes et allonge les impulsions basses.
+SHORT_MIN_S, SHORT_MAX_S = 500e-6, 1_280e-6   # ~1 demi-bit
+LONG_MIN_S, LONG_MAX_S = 1_295e-6, 2_200e-6   # ~2 demi-bits
 GAP_RESET_S = 2_800e-6                         # au-delà : fin de trame / silence
 
 MODE_NAMES = {

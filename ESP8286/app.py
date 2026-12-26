@@ -478,6 +478,9 @@ def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
 
+    # Émetteur OOK 433,92 MHz : DATA sur GPIO13 (D7), forcé à LOW au repos
+    tx_off = Pin(13, Pin.OUT, value=0)
+
     # Pull-ups internes pour garder le bus I2C au repos haut même si le
     # capteur est absent ou débranché (évite un blocage du bus).
     i2c = I2C(

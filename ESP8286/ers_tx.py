@@ -19,7 +19,9 @@ from machine import Pin
 import time
 
 TX_PIN = 13
-HALF_BIT_US = 825
+# Sur ESP8266, time.sleep_us() ajoute ~150 us d'overhead : on compense pour
+# obtenir un demi-bit réel d'environ 825 us.
+HALF_BIT_US = 675
 FRAME_INTERVAL_US = 250000  # 250 ms entre débuts de trames
 
 BOILER_ID_HIGH = 0x75
@@ -126,7 +128,24 @@ class ERSTransmitter:
         self.pin.value(0)
 
 
-def test(mode=0, setpoint=20, battery=0):
+def pause_wifi():
+    """Coupe WiFi/AP pendant l'émission : les interruptions WiFi sur ESP8266
+    allongent les impulsions et peuvent corrompre les trames."""
+    try:
+        import network
+        sta = network.WLAN(network.STA_IF)
+        ap = network.WLAN(network.AP_IF)
+        if sta.active():
+            sta.active(False)
+        if ap.active():
+            ap.active(False)
+    except Exception:
+        pass
+
+
+def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True):
+    if pause_wifi_during_tx:
+        pause_wifi()
     tx = ERSTransmitter(TX_PIN)
     print("ERS TX: mode=%d setpoint=%d battery=%d" % (mode, setpoint, battery))
     tx.send_group(mode, setpoint, battery)

@@ -55,6 +55,14 @@ Le script :
 
 La découverte mDNS est assurée par le module : `http://ers-sensor.local/` (réponse mDNS A vers l'IP du module).
 
+## Émetteur ERS (module OOK 433 MHz sur GPIO13)
+
+- `ers_tx.py` : émission d'un groupe de 3 trames ERS sur **GPIO13 (D7)** (module OOK, masse sur une vraie GND, pas GPIO15).
+- Commande : `time.sleep_us()` est calibré (`HALF_BIT_US = 675`) pour compenser l'overhead ESP8266 et obtenir des demi-bits réels proches de 825 µs.
+- `ers_tx.test(mode, setpoint, battery)` coupe le WiFi/AP pendant l'émission (les interruptions WiFi allongent les impulsions et corrompent les trames).
+- Exemple : `mpremote connect /dev/ttyUSB0 exec "import ers_tx; ers_tx.test(0, 20, 0)"`.
+- Fréquence réelle mesurée du module émetteur de test : environ **433,775 MHz** (quartz annoncé 433,92 MHz) ; accorder le HackRF sur cette fréquence pour l'écoute. Le décodeur `ers_monitor.py` accepte les impulsions asymétriques dues au délai de démarrage de ce type de module OOK.
+
 Le code produit alors sur la liaison série (115200 bauds) :
 
 ```text
