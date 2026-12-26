@@ -17,7 +17,10 @@
 
 (Sur une carte type Wemos D1 mini : GPIO4 = D2 et GPIO5 = D1.)
 
-Le BMP280 ne mesure pas l'humidité : le code teste **température + pression** (`TEMP=...,PRESS=...`).
+Le code détecte automatiquement le chip ID :
+
+- **BMP280** (`0x58`) : température + pression → `TEMP=...,PRESS=...` ;
+- **BME280** (`0x60`) : température + humidité + pression → `TEMP=...,HUM=...,PRESS=...`.
 
 ## Installation de MicroPython
 
@@ -38,9 +41,8 @@ Le script :
 Le code produit alors sur la liaison série (115200 bauds) :
 
 ```text
-SENSOR READY addr=0x76 chip=0x58 (BMP280)
-TEMP=23.45,PRESS=1013.25
-TEMP=23.47,PRESS=1013.20
+SENSOR READY addr=0x76 chip=0x60 (BME280)
+TEMP=17.28,HUM=45.67,PRESS=1011.36
 ...
 ```
 

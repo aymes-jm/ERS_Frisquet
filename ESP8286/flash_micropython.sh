@@ -8,6 +8,11 @@ FW_1M="$FW_DIR/ESP8266_GENERIC-FLASH_1M-20260824-v1.29.0.bin"
 URL_2M="https://micropython.org/resources/firmware/ESP8266_GENERIC-20260824-v1.29.0.bin"
 URL_1M="https://micropython.org/resources/firmware/ESP8266_GENERIC-FLASH_1M-20260824-v1.29.0.bin"
 
+MPREMOTE="mpremote"
+if [ -x "$SCRIPT_DIR/../.venv/bin/mpremote" ]; then
+  MPREMOTE="$SCRIPT_DIR/../.venv/bin/mpremote"
+fi
+
 PORT="${1:-}"
 if [ -z "$PORT" ]; then
   for p in /dev/ttyUSB* /dev/ttyACM*; do
@@ -52,7 +57,7 @@ esptool --port "$PORT" --chip esp8266 --baud 115200 write-flash --flash-size det
 
 sleep 2
 echo "Copie de main.py..."
-mpremote connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
 echo "Redémarrage du module..."
-mpremote connect "$PORT" reset
+"$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

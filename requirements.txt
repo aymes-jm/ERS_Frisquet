@@ -2,3 +2,5 @@ numpy==2.5.5
 scipy==1.18.1
 # SoapySDR : bindings Python fournis par le système/SoapySDR (copiés dans .venv)
 # Nécessite le paquet système libsoapysdr0.8 + module libHackRFSupport.so
+pyserial==3.5
+mpremote==1.29.0

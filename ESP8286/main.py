@@ -1,9 +1,9 @@
-# Test capteur BMP280 sur module ESP8266 / ESP8285 sous MicroPython
-# ----------------------------------------------------------------
+# Test capteur BMP280 / BME280 sur module ESP8266 / ESP8285 sous MicroPython
+# -------------------------------------------------------------------------
 # I2C : SDA = GPIO4, SCL = GPIO5
 # Sortie série (REPL MicroPython, 115200 bauds par défaut) :
-#   TEMP=23.45,PRESS=1013.25
-# Le BMP280 ne mesure pas l'humidité (uniquement température + pression).
+#   BMP280 : TEMP=23.45,PRESS=1013.25
+#   BME280 : TEMP=23.45,HUM=45.67,PRESS=1013.25
 
 from machine import Pin, I2C
 import time
@@ -12,13 +12,16 @@ SDA_PIN = 4
 SCL_PIN = 5
 I2C_FREQ = 100000
 
-BMP280_REG_ID = 0xD0
-BMP280_REG_RESET = 0xE0
-BMP280_REG_CALIB = 0x88  # 0x88..0x9F : 24 octets de calibration
-BMP280_REG_STATUS = 0xF3
-BMP280_REG_CTRL_MEAS = 0xF4
-BMP280_REG_CONFIG = 0xF5
-BMP280_REG_DATA = 0xF7  # 6 octets : pression [3] + température [3]
+REG_ID = 0xD0
+REG_RESET = 0xE0
+REG_CALIB = 0x88      # 0x88..0x9F : 24 octets (T + P)
+REG_CALIB_H1 = 0xA1   # BME280 uniquement
+REG_CALIB_H2 = 0xE1   # BME280 : 0xE1..0xE7 (7 octets)
+REG_STATUS = 0xF3
+REG_CTRL_HUM = 0xF2
+REG_CTRL_MEAS = 0xF4
+REG_CONFIG = 0xF5
+REG_DATA = 0xF7       # 6 octets (BMP280) ou 8 octets (BME280 : + humidité)
 
 CHIP_NAMES = {
     0x58: "BMP280",
@@ -35,19 +38,21 @@ def _s16(data, i):
     return v - 65536 if v >= 32768 else v
 
 
-class BMP280:
-    def __init__(self, i2c, addr):
+class BMx280:
+    def __init__(self, i2c, addr, chip_id):
         self.i2c = i2c
         self.addr = addr
+        self.chip_id = chip_id
+        self.is_bme = (chip_id == 0x60)
         self._load_calibration()
         # Configuration : filtre désactivé
-        self.i2c.writeto_mem(self.addr, BMP280_REG_CONFIG, b"\x00")
+        self.i2c.writeto_mem(self.addr, REG_CONFIG, b"\x00")
 
     def _read_regs(self, reg, n):
         return self.i2c.readfrom_mem(self.addr, reg, n)
 
     def _load_calibration(self):
-        c = self._read_regs(BMP280_REG_CALIB, 24)
+        c = self._read_regs(REG_CALIB, 24)
         self.dig_T1 = _u16(c, 0)
         self.dig_T2 = _s16(c, 2)
         self.dig_T3 = _s16(c, 4)
@@ -61,6 +66,27 @@ class BMP280:
         self.dig_P8 = _s16(c, 20)
         self.dig_P9 = _s16(c, 22)
         self.t_fine = 0
+
+        if self.is_bme:
+            self.dig_H1 = self._read_regs(REG_CALIB_H1, 1)[0]
+            h = self._read_regs(REG_CALIB_H2, 7)
+            self.dig_H2 = _s16(h, 0)
+            self.dig_H3 = h[2]
+
+            h4 = (h[3] << 4) | (h[4] & 0x0F)
+            if h4 & 0x0800:
+                h4 -= 0x1000
+            self.dig_H4 = h4
+
+            h5 = (h[5] << 4) | (h[4] >> 4)
+            if h5 & 0x0800:
+                h5 -= 0x1000
+            self.dig_H5 = h5
+
+            h6 = h[6]
+            if h6 >= 128:
+                h6 -= 256
+            self.dig_H6 = h6
 
     def _compensate_temperature(self, adc_T):
         var1 = (adc_T / 16384.0 - self.dig_T1 / 1024.0) * self.dig_T2
@@ -84,24 +110,50 @@ class BMP280:
         p = p + (var1 + var2 + self.dig_P7) / 16.0
         return p / 100.0  # hPa
 
+    def _compensate_humidity(self, adc_H):
+        var_H = self.t_fine - 76800.0
+        if var_H == 0.0:
+            return 0.0
+        var_H = (adc_H - (self.dig_H4 * 64.0 + self.dig_H5 / 16384.0 * var_H)) * (
+            self.dig_H2 / 65536.0 * (
+                1.0 + self.dig_H6 / 67108864.0 * var_H *
+                (1.0 + self.dig_H3 / 67108864.0 * var_H)
+            )
+        )
+        var_H = var_H * (1.0 - self.dig_H1 * var_H / 524288.0)
+        if var_H < 0.0:
+            return 0.0
+        if var_H > 100.0:
+            return 100.0
+        return var_H
+
     def read(self):
-        # Mode forcé : température x1, pression x1, conversion unique
-        self.i2c.writeto_mem(self.addr, BMP280_REG_CTRL_MEAS, b"\x25")
+        # Mode forcé : température x1, pression x1, humidité x1 (BME280)
+        if self.is_bme:
+            # ctrl_hum doit être écrit avant ctrl_meas pour être pris en compte
+            self.i2c.writeto_mem(self.addr, REG_CTRL_HUM, b"\x01")
+        self.i2c.writeto_mem(self.addr, REG_CTRL_MEAS, b"\x25")
         time.sleep_ms(20)
 
-        data = self._read_regs(BMP280_REG_DATA, 6)
+        n = 8 if self.is_bme else 6
+        data = self._read_regs(REG_DATA, n)
+
         adc_P = (data[0] << 12) | (data[1] << 4) | (data[2] >> 4)
         adc_T = (data[3] << 12) | (data[4] << 4) | (data[5] >> 4)
 
         temp_c = self._compensate_temperature(adc_T)
         press_hpa = self._compensate_pressure(adc_P)
-        return temp_c, press_hpa
+        hum_pct = None
+        if self.is_bme:
+            adc_H = (data[6] << 8) | data[7]
+            hum_pct = self._compensate_humidity(adc_H)
+        return temp_c, hum_pct, press_hpa
 
 
 def detect_sensor(i2c):
     for addr in (0x76, 0x77):
         try:
-            chip_id = i2c.readfrom_mem(addr, BMP280_REG_ID, 1)[0]
+            chip_id = i2c.readfrom_mem(addr, REG_ID, 1)[0]
             if chip_id in CHIP_NAMES:
                 return addr, chip_id
         except OSError:
@@ -121,15 +173,17 @@ def main():
             time.sleep(1)
 
     print("SENSOR READY addr=0x%02X chip=0x%02X (%s)" % (addr, chip_id, CHIP_NAMES[chip_id]))
-    sensor = BMP280(i2c, addr)
+    sensor = BMx280(i2c, addr, chip_id)
 
     while True:
         try:
-            temp_c, press_hpa = sensor.read()
+            temp_c, hum_pct, press_hpa = sensor.read()
             if press_hpa is None:
                 print("ERR PRESS")
-            else:
+            elif hum_pct is None:
                 print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+            else:
+                print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
         except Exception as e:
             print("ERR READ", e)
         time.sleep(1)
