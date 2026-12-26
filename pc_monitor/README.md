@@ -1,6 +1,6 @@
 # pc_monitor — collecte et identification des constantes de temps
 
-Deux scripts PC Python :
+Trois scripts PC Python :
 
 - **`monitor.py`** — écoute en continu :
   - les commandes radio ERS de la chaudière sur **433,42 MHz** avec le HackRF
@@ -11,14 +11,50 @@ Deux scripts PC Python :
     - `tele/WIND/SENSOR` : température/humidité extérieure et vent.
   Les données sont écrites dans une base **SQLite**.
 - **`analyze.py`** — identifie les constantes de temps des fonctions de
-  transfert à partir de la base collectée.
+  transfert à partir de la base collectée, avec marges d'erreur.
+- **`gui.py`** — interface graphique Tkinter : démarre/arrête la collecte,
+  trace en temps réel l'évolution des trois paramètres (température intérieure,
+  température extérieure, consigne 0–100 %) et affiche l'estimation courante
+  des constantes de temps avec leur marge d'erreur.
+
+## Interface graphique
+
+```bash
+.venv/bin/python pc_monitor/gui.py
+```
+
+La fenêtre permet de :
+
+- **démarrer / arrêter la collecte** (`monitor.py` lancé en sous-processus ;
+  case `HackRF (SDR)` décochable pour une collecte MQTT seule) ;
+- choisir la base SQLite, l'ID chaudière, la période d'échantillonnage et la
+  fenêtre temporelle du graphique (3 h, 6 h, 12 h, 24 h, 48 h, tout) ;
+- visualiser les **3 paramètres** : températures intérieure et extérieure sur
+  l'axe gauche (°C), consigne sur l'axe droit (0–100 %) ;
+- afficher l'estimation courante `τ_chauffage ± marge` et
+  `τ_extérieur ± marge` (IC 95 %, bootstrap par blocs), les gains, `R²`,
+  `RMSE` et la méthode d'estimation.
+
+L'estimation est relancée automatiquement toutes les 30 s (ou via le bouton
+« Réestimer maintenant ») mais **n'est calculée que si les critères de
+disponibilité sont remplis** :
+
+- au moins **120 points valides** ;
+- au moins **6 h** de données exploitables après la première commande ;
+- au moins **2 changements de consigne** avec une plage ≥ **10 %** ;
+- une variation de température extérieure ≥ **1,0 °C**.
+
+Sinon la GUI affiche les critères manquants (ex. « durée exploitable :
+2,4 h / 6,0 h »). Ces seuils sont configurables dans `analyze.py`
+(`--min-points`, `--min-hours`, `--min-setpoint-changes`,
+`--min-setpoint-range`, `--min-outdoor-range`).
 
 ## Prérequis
 
 - HackRF One + SoapySDR (voir `requirements.txt` à la racine) ;
 - `mosquitto_sub` dans le `PATH` (paquet `mosquitto-clients`) ;
-- Python avec `numpy` et `scipy` (utiliser le `.venv` du dépôt) ;
-- `matplotlib` uniquement si l'option `--plot` est utilisée.
+- Python avec `numpy`, `scipy` et `tkinter` (utiliser le `.venv` du dépôt) ;
+- `matplotlib` uniquement si l'option `--plot` d'`analyze.py` est utilisée (pas nécessaire pour la GUI).
 
 ## Collecte
 
@@ -96,14 +132,23 @@ sont résolus linéairement). Il affiche :
 
 - `tau_chauffage` attendu de l'ordre de **1 h voire moins** ;
 - `tau_extérieur` attendu de l'ordre de **5 à 6 h** ;
+- **marge d'erreur et IC 95 %** de chaque constante de temps, estimées par
+  bootstrap par blocs des résidus (`--bootstrap 30`, blocs de 30 min par
+  défaut ; repli sur une approximation locale par jacobien en cas d'échec) ;
 - gains, offset, coefficient de détermination `R²`, `RMSE`, conditionnement et
-  avertissements éventuels (manque de variation de consigne, borne atteinte…).
+  avertissements éventuels (borne atteinte…).
+
+Par défaut, l'analyse refuse de conclure si les critères de disponibilité ne
+sont pas réunis (mêmes critères que la GUI) et liste les conditions
+manquantes. L'option `--force` permet de passer outre pour une analyse
+exploratoire.
 
 Options utiles :
 
 ```bash
 .venv/bin/python pc_monitor/analyze.py --hours 12 --plot pc_monitor/data/analyse.png
 .venv/bin/python pc_monitor/analyze.py --boiler-id all --resample 60 --max-gap 600
+.venv/bin/python pc_monitor/analyze.py --bootstrap 50 --force
 ```
 
 Remarques :
