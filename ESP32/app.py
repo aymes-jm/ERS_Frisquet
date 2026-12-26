@@ -87,6 +87,7 @@ cmd_status = "Aucune commande"
 pending_group1 = None    # (mode, setpoint)
 pending_group2 = None    # (mode, setpoint, deadline_us)
 last_sent_setpoint = 0   # dernière consigne envoyée, affichée dans le formulaire
+last_cmd_start_ms = None # T0 du 1er groupe de la dernière commande
 
 
 def _u16(data, i):
@@ -296,6 +297,14 @@ def build_page():
         status_s = "%s (groupe 2 dans %d s)" % (cmd_status, rem_s)
     else:
         status_s = cmd_status
+    if last_cmd_start_ms is None:
+        elapsed_s = "--"
+    else:
+        elapsed_ms = time.ticks_diff(time.ticks_ms(), last_cmd_start_ms)
+        if elapsed_ms < 0:
+            elapsed_ms = 0
+        total_s = elapsed_ms // 1000
+        elapsed_s = "%d min %02d s" % (total_s // 60, total_s % 60)
     html = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<noscript><meta http-equiv='refresh' content='1'></noscript>"
@@ -319,6 +328,7 @@ def build_page():
         "<button type='submit'>Envoyer</button>"
         "</form>"
         "<p>Commande : %s</p>"
+        "<p>Temps depuis la derni&egrave;re consigne : %s</p>"
         "<script>"
         "var dirty=false;"
         "var c=document.getElementById('consigne');"
@@ -337,7 +347,7 @@ def build_page():
         "</script>"
         "</body></html>"
         % (now_utc, valid_count, last_read_utc, temp_s, hum_s, press_s, err,
-           last_sent_setpoint, status_s)
+           last_sent_setpoint, status_s, elapsed_s)
     )
     return html
 
@@ -619,6 +629,7 @@ def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, ntp_synced
     global cmd_status, pending_group1, pending_group2, last_sent_setpoint
+    global last_cmd_start_ms
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -668,6 +679,7 @@ def main():
             mode, setpoint = pending_group1
             pending_group1 = None
             last_sent_setpoint = setpoint
+            last_cmd_start_ms = time.ticks_ms()
             cmd_start_us = time.ticks_us()
             send_ers_group(mode, setpoint)
             if ERS_CUT_WIFI_DURING_TX:
