@@ -132,8 +132,9 @@ class ERSTransmitter:
                 self.pin = Pin(pin_no, Pin.OUT, value=0)
 
     # --- Émission par RMT (chemin normal ESP32) ---
-    def _send_frame_rmt(self, frame):
-        durations = frame_pulse_durations(frame, HALF_BIT_US)
+    def _send_frame_rmt(self, frame, durations=None):
+        if durations is None:
+            durations = frame_pulse_durations(frame, HALF_BIT_US)
         self._rmt.write_pulses(durations, True)
         self._rmt.wait_done(timeout=-1)
 
@@ -187,10 +188,19 @@ class ERSTransmitter:
         if battery not in (0, 1):
             raise ValueError("batterie invalide")
 
+        frames = [build_frame(idx, mode, setpoint, battery) for idx in range(3)]
+        # Pré-calcule les durées RMT avant de mesurer le départ de trame,
+        # pour que le temps de calcul Python n'écourte pas l'intervalle de 250 ms.
+        durations = None
+        if self._rmt is not None:
+            durations = [frame_pulse_durations(f, HALF_BIT_US) for f in frames]
+
         for idx in range(3):
-            frame = build_frame(idx, mode, setpoint, battery)
             start_us = time.ticks_us()
-            self.send_frame(frame)
+            if self._rmt is not None:
+                self._send_frame_rmt(frames[idx], durations[idx])
+            else:
+                self.send_frame(frames[idx])
 
             if idx < 2:
                 deadline = time.ticks_add(start_us, FRAME_INTERVAL_US)
@@ -230,7 +240,9 @@ def pause_wifi():
         pass
 
 
-def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=True):
+def test(mode=0, setpoint=20, battery=0, pause_wifi_during_tx=False):
+    # Avec RMT, le WiFi peut rester actif pendant l'émission (pas d'impact sur
+    # les impulsions). La coupure reste disponible en option si nécessaire.
     if pause_wifi_during_tx:
         pause_wifi()
     tx = ERSTransmitter(TX_PIN)
