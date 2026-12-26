@@ -284,7 +284,13 @@ def start_web_server():
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
 
-    i2c = I2C(scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
+    # Pull-ups internes pour garder le bus I2C au repos haut même si le
+    # capteur est absent ou débranché (évite un blocage du bus).
+    i2c = I2C(
+        scl=Pin(SCL_PIN, Pin.IN, Pin.PULL_UP),
+        sda=Pin(SDA_PIN, Pin.IN, Pin.PULL_UP),
+        freq=I2C_FREQ,
+    )
     led = Pin(LED_PIN, Pin.OUT, value=1)  # LED éteinte (active basse)
 
     sta = connect_wifi()
