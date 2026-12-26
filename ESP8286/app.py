@@ -358,7 +358,7 @@ def _parse_dns_name(pkt, off):
     return ".".join(labels).lower(), off
 
 
-def build_mdns_response(pkt, ip_bytes):
+def build_mdns_response(pkt, ip_bytes, legacy=False):
     if len(pkt) < 12:
         return None
     if pkt[2] & 0x80:  # réponse -> ne pas répondre aux réponses
@@ -369,25 +369,37 @@ def build_mdns_response(pkt, ip_bytes):
     target = (MDNS_HOSTNAME + ".local").lower()
     off = 12
     matched = False
+    matched_qclass = 0x0001
 
     for _ in range(qdcount):
         name, off = _parse_dns_name(pkt, off)
         if name is None or off + 4 > len(pkt):
             break
         qtype = (pkt[off] << 8) | pkt[off + 1]
+        qclass = (pkt[off + 2] << 8) | pkt[off + 3]
         off += 4
         if qtype == 1 and name == target:  # A record
             matched = True
+            matched_qclass = qclass
             break
 
     if not matched:
         return None
 
     qname = _encode_dns_name(target)
-    question = qname + b"\x00\x01\x00\x01"
-    header = struct.pack(">HHHHHH", qid, 0x8400, 1, 1, 0, 0)
+    if legacy:
+        # Réponse unicast legacy : question reprise, ID repris
+        header = struct.pack(">HHHHHH", qid, 0x8400, 1, 1, 0, 0)
+        question = qname + struct.pack(">HH", 1, matched_qclass)
+        answer_name = b"\xc0\x0c"
+    else:
+        # Réponse mDNS multicast (RFC 6762) : QDCOUNT=0, nom complet
+        header = struct.pack(">HHHHHH", 0, 0x8400, 0, 1, 0, 0)
+        question = b""
+        answer_name = qname
+
     answer = (
-        b"\xc0\x0c"
+        answer_name
         + b"\x00\x01"
         + b"\x80\x01"
         + struct.pack(">IH", MDNS_TTL, 4)
@@ -413,6 +425,14 @@ def start_mdns(ip_str):
         opt = getattr(socket, "IP_ADD_MEMBERSHIP", 35)
         sock.setsockopt(proto, opt, group + iface)
 
+        # mDNS exige un TTL multicast de 255 (Avahi ignore les paquets TTL=1)
+        ttl_opt = getattr(socket, "IP_MULTICAST_TTL", 33)
+        try:
+            sock.setsockopt(proto, ttl_opt, 255)
+        except Exception:
+            version = getattr(socket, "IP_MULTICAST_TTL", 33)
+            sock.setsockopt(proto, version, bytes([255]))
+
         sock.setblocking(False)
         print("MDNS OK http://%s.local/" % MDNS_HOSTNAME)
         return sock
@@ -429,20 +449,28 @@ def handle_mdns(mdns_sock, ip_bytes):
     except OSError:
         return
 
-    resp = build_mdns_response(pkt, ip_bytes)
+    port = addr[1]
+    resp = build_mdns_response(pkt, ip_bytes, legacy=(port != MDNS_PORT))
     if resp is None:
         return
 
-    try:
-        if addr[1] == MDNS_PORT:
-            mdns_sock.sendto(resp, (MDNS_ADDR, MDNS_PORT))
-        else:
-            mdns_sock.sendto(resp, addr)
-    except Exception:
+    if port != MDNS_PORT:
         try:
             mdns_sock.sendto(resp, addr)
         except Exception:
             pass
+        return
+
+    # Requête mDNS depuis le port 5353 : réponse multicast + unicast
+    # (utile pour les requêtes QU/Avahi).
+    try:
+        mdns_sock.sendto(resp, (MDNS_ADDR, MDNS_PORT))
+    except Exception:
+        pass
+    try:
+        mdns_sock.sendto(resp, addr)
+    except Exception:
+        pass
 
 
 def main():
