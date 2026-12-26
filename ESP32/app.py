@@ -1,8 +1,7 @@
 # Test capteur BMP280 / BME280 sur module ESP32 sous MicroPython
 # ------------------------------------------------------------
 # - I2C : SDA = GPIO4, SCL = GPIO5
-# - LED intégrée : GPIO2 (active HIGH par défaut, à adapter selon la carte),
-#   allumée 200 ms à chaque lecture
+# - LED intégrée : GPIO22 (active HIGH par défaut), allumée 200 ms à chaque lecture
 # - Lecture capteur toutes les 1 seconde
 # - WiFi station : DOMOTIC / Hello!?123
 # - Serveur web HTTP port 80 :
@@ -38,9 +37,9 @@ SDA_PIN = 4
 SCL_PIN = 5
 I2C_FREQ = 100000
 
-# LED intégrée ESP32 : GPIO2 sur la plupart des DevKit (active HIGH).
+# LED intégrée ESP32 : GPIO22 sur cette carte (active HIGH).
 # Mettre LED_ACTIVE_LOW = True si la LED de votre carte est active à l'état bas.
-LED_PIN = 2
+LED_PIN = 22
 LED_ACTIVE_LOW = False
 LED_ON = 0 if LED_ACTIVE_LOW else 1
 LED_OFF = 1 if LED_ACTIVE_LOW else 0

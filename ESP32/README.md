@@ -18,7 +18,7 @@ Portage du code MicroPython de l'ESP8266 vers un module **ESP32** (MicroPython v
 | BMP280/BME280 SCL | GPIO5 |
 | BMP280/BME280 VCC | 3,3 V |
 | BMP280/BME280 GND | GND |
-| LED intégrée | GPIO2 (active HIGH par défaut ; adapter `LED_ACTIVE_LOW` dans `app.py`) |
+| LED intégrée | GPIO22 (active HIGH par défaut ; adapter `LED_ACTIVE_LOW` dans `app.py`) |
 | Émetteur OOK DATA | GPIO13 |
 | Émetteur OOK GND | GND réelle (jamais une GPIO) |
 
