@@ -50,18 +50,38 @@
 <div class="card">
 <h2>Configuration MPC</h2>
 <form id="form-config" method="get" action="/config" class="grid">
+<div class="cfg-group">
+<h3>Horizons et retard</h3>
+<div class="cfg-row">
 <label>Horizon prédiction Np (pas) : <input id="cfg_n_pred" name="n_pred" type="number" min="1" max="48" step="1" value="12"></label>
 <label>Horizon commande Nu (pas) : <input id="cfg_n_ctrl" name="n_ctrl" type="number" min="1" max="24" step="1" value="6"></label>
 <label>Retard d (pas) : <input id="cfg_delay_samples" name="delay_samples" type="number" min="0" max="24" step="1" value="0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Modèle thermique</h3>
+<div class="cfg-row">
 <label>Constante chauffage (h) : <input id="cfg_tau_heating_h" name="tau_heating_h" type="number" min="0.5" max="12.0" step="0.1" value="2.0"></label>
 <label>Constante extérieur (h) : <input id="cfg_tau_outdoor_h" name="tau_outdoor_h" type="number" min="4.0" max="72.0" step="0.5" value="18.0"></label>
 <label>Gain K_h : <input id="cfg_gain_heating" name="gain_heating" type="number" min="0.05" max="0.95" step="0.01" value="0.35"></label>
 <label>Gain K_o : <input id="cfg_gain_outdoor" name="gain_outdoor" type="number" min="0.05" max="0.95" step="0.01" value="0.65"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Pondération prédiction</h3>
+<div class="cfg-row">
 <label>Base poids prédiction : <input id="cfg_pred_weight_base" name="pred_weight_base" type="number" min="1.0" max="3.0" step="0.01" value="1.35"></label>
 <label>Gain poids prédiction : <input id="cfg_pred_weight_gain" name="pred_weight_gain" type="number" min="1.0" max="500.0" step="1.0" value="75.0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Pondération commande</h3>
+<div class="cfg-row">
 <label>Base poids commande : <input id="cfg_cmd_weight_base" name="cmd_weight_base" type="number" min="0.3" max="1.0" step="0.01" value="0.8"></label>
 <label>Gain poids commande : <input id="cfg_cmd_weight_gain" name="cmd_weight_gain" type="number" min="0.001" max="5.0" step="0.001" value="0.075"></label>
 <label>Poids niveau commande : <input id="cfg_level_weight" name="level_weight" type="number" min="0.0" max="0.5" step="0.001" value="0.005"></label>
+</div>
+</div>
 <button type="submit">Appliquer la configuration MPC</button>
 </form>
 <p class="sub" id="config_msg">--</p>
@@ -69,12 +89,15 @@
 
 <div class="card">
 <h2>Monitoring (6 dernières heures)</h2>
-<canvas id="chart" width="900" height="340"></canvas>
+<h3 class="chart-title">Températures (Tint / Text)</h3>
+<canvas id="chart-temp" width="900" height="270"></canvas>
+<h3 class="chart-title">Commande chaudière et Tchauffage</h3>
+<canvas id="chart-cmd" width="900" height="270"></canvas>
 </div>
 
 <div class="card">
 <h2>État</h2>
-<p class="line">Erreur : <span id="err" class="err">Aucune</span></p>
+<p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
 <p class="line">Batterie : <span class="val">OK</span></p>
 </div>
 </div>
