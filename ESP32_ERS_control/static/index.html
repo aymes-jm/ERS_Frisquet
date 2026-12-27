@@ -171,6 +171,14 @@
 </div>
 
 <div class="card">
+<h2>Estimation des paramètres du modèle (information)</h2>
+<p class="sub">Estimations par moindres carrés à titre indicatif, non utilisées par la régulation. Incertitude affichée : ±1 écart-type. Chauffage : uniquement les phases avec commande &gt; 10 %. Extérieur : uniquement les variations significatives de Text (≥ 0,5 °C/h).</p>
+<p class="line"><b>Chauffage</b> — Constante de temps : <span id="est_tau_h" class="val">--</span> | Gain K_h : <span id="est_kh" class="val">--</span></p>
+<p class="line"><b>Extérieur</b> — Constante de temps : <span id="est_tau_o" class="val">--</span> | Gain K_o : <span id="est_ko" class="val">--</span></p>
+<p class="sub" id="est_samples">Échantillons : chauffage 0 (en cours), extérieur 0 (en cours) — minimum 12 par estimation.</p>
+</div>
+
+<div class="card">
 <h2>État</h2>
 <p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
 <p class="line">Batterie : <span class="val">OK</span></p>
@@ -211,6 +219,14 @@
 <li><b>Base poids commande</b> : décroissance géométrique des poids de variation de commande (0,3 à 1,0).</li>
 <li><b>Gain poids commande</b> : poids global des variations de commande (0,001 à 5).</li>
 <li><b>Poids niveau commande</b> : pénalité supplémentaire sur le niveau de commande (0 à 0,5).</li>
+</ul>
+<h3 class="explain-title">Estimation des paramètres du modèle (information)</h3>
+<ul class="explain">
+<li><b>Méthode</b> : régression linéaire de type ARX du premier ordre accumulée par moindres carrés tous les 5 min : <code>Tint[k+1] = a·Tint[k] + b·T_eau[k] + c·Text[k] + d</code>, puis <code>tau = -dt / ln(a)</code> et <code>gain = b / (1 - a)</code>.</li>
+<li><b>Chauffage</b> : seuls les échantillons où la commande appliquée est &gt; 10 % sont utilisés pour estimer la constante de temps chauffage et K_h.</li>
+<li><b>Extérieur</b> : seuls les échantillons où la variation de Text est significative (≥ 0,5 °C/h) sont utilisés pour estimer la constante de temps extérieure et K_o.</li>
+<li><b>Incertitude</b> : ±1 écart-type calculé à partir de la matrice de covariance des moindres carrés (propagation sur tau et sur le gain). Minimum 12 échantillons par estimation.</li>
+<li><b>Usage</b> : ces estimations sont fournies à titre purement informatif et ne sont jamais utilisées par la régulation ; les statistiques sont sauvegardées périodiquement dans <code>/estim.json</code>.</li>
 </ul>
 <h3 class="explain-title">Monitoring et sécurité</h3>
 <ul class="explain">

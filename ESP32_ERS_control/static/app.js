@@ -84,6 +84,21 @@ function applyData(d){
   if(d.circulator_on===true){circText='ON (chauffage autorisé)';}
   else if(d.circulator_on===false){circText='OFF (commande 0 %)';}
   setText('circulator_state',circText);
+  var est=d.estim||{};var eh=est.heat||{};var et=est.text||{};
+  if(eh.ready){
+    setText('est_tau_h',Number(eh.tau).toFixed(2)+' ± '+Number(eh.tau_sigma).toFixed(2)+' h');
+    setText('est_kh',Number(eh.gain).toFixed(2)+' ± '+Number(eh.gain_sigma).toFixed(2));
+  }else{
+    setText('est_tau_h','--');setText('est_kh','--');
+  }
+  if(et.ready){
+    setText('est_tau_o',Number(et.tau).toFixed(2)+' ± '+Number(et.tau_sigma).toFixed(2)+' h');
+    setText('est_ko',Number(et.gain).toFixed(2)+' ± '+Number(et.gain_sigma).toFixed(2));
+  }else{
+    setText('est_tau_o','--');setText('est_ko','--');
+  }
+  var hn=eh.n||0;var tn=et.n||0;
+  setText('est_samples','Échantillons — chauffage (>10 %) : '+hn+(eh.ready?'':' (en cours)')+' | extérieur (|ΔText| ≥ 0,5 °C/h) : '+tn+(et.ready?'':' (en cours)')+' | minimum 12.');
   setText('next_cmd',d.next_cmd);
   setText('auto_msg',d.auto_msg||'');
   setText('config_msg',d.config_msg||'');

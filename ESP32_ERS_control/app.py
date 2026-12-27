@@ -18,6 +18,7 @@ import ntptime
 import socket
 import time
 import ers_tx
+import math
 from umqtt.simple import MQTTClient
 try:
     import os
@@ -64,6 +65,11 @@ INDOOR_STALE_MS = 3 * 60 * 1000
 OUTDOOR_STALE_MS = 5 * 60 * 1000
 CONTROL_PERIOD_MS = 10 * 60 * 1000
 CONFIG_PATH = "/config.json"
+ESTIM_PATH = "/estim.json"
+ESTIM_SAMPLE_MS = 5 * 60 * 1000
+ESTIM_MIN_SAMPLES = 12
+ESTIM_TEXT_RATE_MIN = 0.5
+ESTIM_SAVE_PERIOD_MS = 3600 * 1000
 SESSION_COOKIE_NAME = "frisquet_auth"
 SESSION_TTL_MS = 12 * 3600 * 1000
 MAX_SESSIONS = 4
@@ -224,6 +230,21 @@ history_cmd = None
 history_tw = None
 history_head = 0
 history_count = 0
+
+# Estimation indicative des paramètres (moindres carrés accumulés, info only)
+estim_heat = None
+estim_text = None
+estim_cache_heat = None
+estim_cache_text = None
+estim_cache_dirty = True
+estim_next_ms = None
+estim_last_save_ms = None
+estim_prev_time_ms = None
+estim_prev_tint = None
+estim_prev_text = None
+estim_prev_teau = None
+estim_prev_cmd = None
+estim_dirty = False
 
 
 def is_valid_measure(temp_c, hum_pct, press_hpa):
@@ -523,6 +544,258 @@ def record_history_sample(now_ms):
         history_count += 1
 
 
+def _estim_new_stats():
+    return {"n": 0, "xtx": [0.0] * 16, "xty": [0.0] * 4, "yty": 0.0}
+
+
+def init_estimator():
+    global estim_heat, estim_text, estim_cache_heat, estim_cache_text
+    global estim_cache_dirty, estim_next_ms, estim_last_save_ms
+    global estim_prev_time_ms, estim_prev_tint, estim_prev_text
+    global estim_prev_teau, estim_prev_cmd, estim_dirty
+    estim_heat = _estim_new_stats()
+    estim_text = _estim_new_stats()
+    estim_cache_heat = None
+    estim_cache_text = None
+    estim_cache_dirty = True
+    estim_next_ms = None
+    estim_last_save_ms = time.ticks_ms()
+    estim_prev_time_ms = None
+    estim_prev_tint = None
+    estim_prev_text = None
+    estim_prev_teau = None
+    estim_prev_cmd = None
+    estim_dirty = False
+    try:
+        with open(ESTIM_PATH, "r") as fh:
+            data = json.loads(fh.read())
+        if isinstance(data, dict):
+            for key, st in (("heat", estim_heat), ("text", estim_text)):
+                raw = data.get(key)
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    n = int(raw.get("n", 0))
+                    xtx = raw.get("xtx")
+                    xty = raw.get("xty")
+                    yty = float(raw.get("yty", 0.0))
+                    if (n >= 0 and isinstance(xtx, list) and len(xtx) == 16 and
+                            isinstance(xty, list) and len(xty) == 4):
+                        st["n"] = n
+                        for i in range(16):
+                            st["xtx"][i] = float(xtx[i])
+                        for i in range(4):
+                            st["xty"][i] = float(xty[i])
+                        st["yty"] = yty
+                except Exception:
+                    st["n"] = 0
+                    st["xtx"] = [0.0] * 16
+                    st["xty"] = [0.0] * 4
+                    st["yty"] = 0.0
+    except Exception:
+        pass
+
+
+def _estim_save():
+    global estim_dirty, estim_last_save_ms
+    try:
+        data = {"heat": estim_heat, "text": estim_text}
+        with open(ESTIM_PATH, "w") as fh:
+            fh.write(json.dumps(data))
+        estim_dirty = False
+    except Exception as e:
+        print("ESTIM SAVE ERR", e)
+    estim_last_save_ms = time.ticks_ms()
+
+
+def _stats_add(st, x, y):
+    st["n"] += 1
+    xtx = st["xtx"]
+    xty = st["xty"]
+    for i in range(4):
+        xi = x[i]
+        xty[i] += xi * y
+        base = i * 4
+        for j in range(4):
+            xtx[base + j] += xi * x[j]
+    st["yty"] += y * y
+
+
+def _stats_estimate(st, kind):
+    if st is None:
+        return None
+    n = st["n"]
+    if n < ESTIM_MIN_SAMPLES:
+        return None
+    xtx = st["xtx"]
+    xty = st["xty"]
+    M = []
+    for i in range(4):
+        row = [0.0] * 8
+        base = i * 4
+        for j in range(4):
+            row[j] = xtx[base + j]
+        row[4 + i] = 1.0
+        M.append(row)
+    for col in range(4):
+        piv = col
+        best = abs(M[col][col])
+        for r in range(col + 1, 4):
+            v = abs(M[r][col])
+            if v > best:
+                best = v
+                piv = r
+        if best < 1e-12:
+            return None
+        if piv != col:
+            tmp = M[col]
+            M[col] = M[piv]
+            M[piv] = tmp
+        inv_p = 1.0 / M[col][col]
+        for j in range(8):
+            M[col][j] *= inv_p
+        for r in range(4):
+            if r == col:
+                continue
+            f = M[r][col]
+            if f != 0.0:
+                for j in range(8):
+                    M[r][j] -= f * M[col][j]
+    theta = [0.0, 0.0, 0.0, 0.0]
+    for i in range(4):
+        total = 0.0
+        for j in range(4):
+            total += M[i][4 + j] * xty[j]
+        theta[i] = total
+    ss = 0.0
+    for i in range(4):
+        ss += theta[i] * xty[i]
+    sse = st["yty"] - ss
+    if sse < 0.0:
+        sse = 0.0
+    dof = n - 4
+    if dof <= 0:
+        return None
+    sigma2 = sse / dof
+    var_a = sigma2 * M[0][4]
+    var_b = sigma2 * M[1][5]
+    cov_ab = sigma2 * M[0][5]
+    if var_a < 0.0:
+        var_a = 0.0
+    if var_b < 0.0:
+        var_b = 0.0
+    a = theta[0]
+    b = theta[1]
+    if a <= 0.000001 or a >= 0.999999:
+        return None
+    loga = math.log(a)
+    dt_h = ESTIM_SAMPLE_MS / 3600000.0
+    tau = -dt_h / loga
+    if tau != tau or tau <= 0.02 or tau > 500.0:
+        return None
+    denom = 1.0 - a
+    gain = b / denom
+    if gain != gain or abs(gain) > 10.0:
+        return None
+    sigma_a = math.sqrt(var_a)
+    sigma_b = math.sqrt(var_b)
+    dtau_da = dt_h / (a * loga * loga)
+    tau_sigma = abs(dtau_da) * sigma_a
+    dg_db = 1.0 / denom
+    dg_da = b / (denom * denom)
+    var_g = (dg_db * dg_db * var_b +
+             dg_da * dg_da * var_a +
+             2.0 * dg_da * dg_db * cov_ab)
+    if var_g < 0.0:
+        var_g = 0.0
+    gain_sigma = math.sqrt(var_g)
+    if (tau_sigma != tau_sigma or gain_sigma != gain_sigma or
+            abs(tau_sigma) > 1e20 or abs(gain_sigma) > 1e20):
+        return None
+    return (tau, tau_sigma, gain, gain_sigma)
+
+
+def update_estimator(now_ms):
+    global estim_next_ms, estim_prev_time_ms, estim_prev_tint
+    global estim_prev_text, estim_prev_teau, estim_prev_cmd
+    global estim_dirty, estim_cache_dirty
+    if estim_heat is None or estim_text is None:
+        init_estimator()
+    if estim_next_ms is None:
+        estim_next_ms = time.ticks_add(now_ms, ESTIM_SAMPLE_MS)
+    if (estim_dirty and estim_last_save_ms is not None and
+            time.ticks_diff(now_ms, estim_last_save_ms) >= ESTIM_SAVE_PERIOD_MS):
+        _estim_save()
+    if time.ticks_diff(now_ms, estim_next_ms) < 0:
+        return
+    next_ms = time.ticks_add(estim_next_ms, ESTIM_SAMPLE_MS)
+    if time.ticks_diff(now_ms, next_ms) >= 0:
+        next_ms = time.ticks_add(now_ms, ESTIM_SAMPLE_MS)
+    estim_next_ms = next_ms
+    if (last_temp is None or ext_temp is None or
+            not indoor_sensor_ok(now_ms) or not outdoor_sensor_ok(now_ms)):
+        estim_prev_time_ms = None
+        return
+    tint = float(last_temp)
+    text = float(ext_temp)
+    u_pct = active_cmd_pct
+    if u_pct is None:
+        u_pct = 0.0
+    try:
+        teau = float(mpc.effective_water_temp(u_pct, tint))
+    except Exception:
+        teau = tint
+    if estim_prev_time_ms is not None and estim_prev_tint is not None:
+        dt_s = time.ticks_diff(now_ms, estim_prev_time_ms) / 1000.0
+        max_dt = (ESTIM_SAMPLE_MS / 1000.0) * 2.5
+        if dt_s > 0.0 and dt_s <= max_dt:
+            y = (tint - 20.0) / 10.0
+            p_tint = (estim_prev_tint - 20.0) / 10.0
+            p_teau = (estim_prev_teau - 20.0) / 10.0
+            p_text = (estim_prev_text - 20.0) / 10.0
+            if estim_prev_cmd is not None and float(estim_prev_cmd) > 10.0:
+                _stats_add(estim_heat, [p_tint, p_teau, p_text, 1.0], y)
+                estim_dirty = True
+                estim_cache_dirty = True
+            rate = abs(text - estim_prev_text) / dt_s * 3600.0
+            if rate >= ESTIM_TEXT_RATE_MIN:
+                _stats_add(estim_text, [p_tint, p_text, p_teau, 1.0], y)
+                estim_dirty = True
+                estim_cache_dirty = True
+    estim_prev_time_ms = now_ms
+    estim_prev_tint = tint
+    estim_prev_text = text
+    estim_prev_teau = teau
+    estim_prev_cmd = float(u_pct)
+
+
+def _estim_item_json(st, est):
+    n = 0
+    if st is not None:
+        try:
+            n = int(st.get("n", 0))
+        except Exception:
+            n = 0
+    if est is None:
+        return '{"n":%d,"ready":false}' % n
+    return ('{"n":%d,"ready":true,"tau":%.4f,"tau_sigma":%.4f,'
+            '"gain":%.4f,"gain_sigma":%.4f}') % (
+        n, est[0], est[1], est[2], est[3])
+
+
+def _estim_json():
+    global estim_cache_heat, estim_cache_text, estim_cache_dirty
+    if estim_heat is None or estim_text is None:
+        init_estimator()
+    if estim_cache_dirty:
+        estim_cache_heat = _stats_estimate(estim_heat, "heat")
+        estim_cache_text = _stats_estimate(estim_text, "text")
+        estim_cache_dirty = False
+    return '{"heat":%s,"text":%s}' % (
+        _estim_item_json(estim_heat, estim_cache_heat),
+        _estim_item_json(estim_text, estim_cache_text))
+
+
 def init_runtime():
     """Charge le MPC et alloue l'historique après l'init WiFi."""
     global MPCController, mpc, history_t, history_in, history_out
@@ -540,6 +813,8 @@ def init_runtime():
         history_tw = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
         history_head = 0
         history_count = 0
+    if estim_heat is None:
+        init_estimator()
 
 
 def reset_mpc_runtime():
@@ -961,7 +1236,8 @@ def build_data_json(is_admin=False):
         '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
         '"mpc_params":%s,'
-        '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s}'
+        '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s,'
+        '"estim":%s}'
         % (_json_str(utc_now_str()), valid_count,
            _json_str(last_read_utc),
            _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
@@ -984,7 +1260,7 @@ def build_data_json(is_admin=False):
            _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
            mpc_params_s,
-           last_sent_setpoint, last_sent_mode, admin_s)
+           last_sent_setpoint, last_sent_mode, admin_s, _estim_json())
     )
 
 
@@ -2277,6 +2553,9 @@ def main():
             if time.ticks_diff(sample_ms, next_history_ms) >= 0:
                 next_history_ms = time.ticks_add(sample_ms, HISTORY_SAMPLE_MS)
             record_history_sample(sample_ms)
+
+        # Estimation indicative des paramètres du modèle (info uniquement)
+        update_estimator(time.ticks_ms())
 
         # Collecte mémoire périodique (serveur web + MQTT + historique)
         if time.ticks_diff(time.ticks_ms(), next_gc_ms) >= 0:

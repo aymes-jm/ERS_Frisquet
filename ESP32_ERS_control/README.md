@@ -92,6 +92,24 @@ Recommandations : ΔT entre 0,2 et 0,5 °C (le pas de quantification de Tint est
 0,1 °C), durées minimales de 10 à 30 min pour éviter le court-cyclage, commande
 minimale active de 10 à 15 %.
 
+### Estimation indicative des paramètres (information)
+
+La page affiche une estimation des paramètres thermiques à titre purement
+informatif ; **ces valeurs ne sont jamais utilisées par la régulation**. Les
+statistiques sont accumulées toutes les 5 min par moindres carrés (modèle ARX
+du premier ordre) puis sauvegardées périodiquement dans `/estim.json`.
+
+- **Chauffage** : seuls les échantillons où la commande appliquée est `> 10 %`
+  sont utilisés. Estimation de `tau_chauffage` et `K_h` à partir de
+  `Tint[k+1] = a·Tint[k] + b·T_eau[k] + c·Text[k] + d`, avec
+  `tau = -dt/ln(a)` et `K_h = b/(1-a)`.
+- **Extérieur** : seuls les échantillons avec variation significative de
+  `Text` (`|ΔText|/Δt >= 0,5 °C/h`) sont utilisés. Estimation de
+  `tau_extérieur` et `K_o` avec le même type de régression.
+- **Incertitude** : `±1 écart-type` calculé depuis la matrice de covariance des
+  moindres carrés et propagé sur `tau` et sur le gain. Un minimum de
+  12 échantillons est requis par estimation ; les compteurs sont affichés.
+
 ### Pertes de capteurs
 
 - **Perte `Text`** (aucune mesure extérieure valide depuis `OUTDOOR_STALE_MS`
@@ -189,7 +207,8 @@ Routes d'authentification :
   affichent à leur droite l'état de la demande : `standby`, `en cours` ou
   `appliqué` (retour automatique à `standby` après 5 s).
 - `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
-  `Tchauffage` estimé, indicateur `is_admin`).
+  `Tchauffage` estimé, indicateur `is_admin`, estimations `estim.heat` /
+  `estim.text` avec incertitudes).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
