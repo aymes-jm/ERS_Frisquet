@@ -50,10 +50,11 @@ class Params:
     gain_outdoor: float = 0.65       # poids de la voie extérieure
     quantization_c: float = 0.1      # quantification des mesures Tint / Text
 
-    # Échantillonnage et horizons
+    # Échantillonnage, horizons et retard du système
     dt_s: float = 600.0              # 10 minutes
     n_pred: int = 12                 # 2 h de prédiction
     n_ctrl: int = 6                  # 1 h de commande
+    delay_samples: int = 0           # retard de réponse du système (nb de pas)
 
     # Calibration commande (%) <-> température d'eau (°C)
     water_offset_c: float = 41.0
@@ -61,13 +62,12 @@ class Params:
     u_min: float = 0.0
     u_max: float = 100.0
 
-    # Pondération de l'horizon de prédiction
+    # Pondérations normalisées (profil exponentiel de somme 1) x gain
     pred_weight_base: float = 1.35   # croissance exponentielle à partir de t+2
-
-    # Pondération de la commande (décroissance exponentielle)
+    pred_weight_gain: float = 75.0   # gain facteur des poids de prédiction
     cmd_weight_base: float = 0.80    # décroissance sur les pas de commande
-    move_weight: float = 0.02        # poids des variations Δu² (lissage)
-    level_weight: float = 0.0001     # poids du niveau u² (énergie)
+    cmd_weight_gain: float = 0.075   # gain facteur des poids de commande
+    level_weight: float = 0.005      # poids relatif du niveau u² / aux Δu²
 
     @property
     def dt_h(self) -> float:
@@ -131,6 +131,9 @@ class Plant:
         self.twater = float(twater0)
         self.tint = float(tint0)
         self.text = float(text0)
+        # Ligne de retard de la température d'eau appliquée au circuit
+        # (retard de réponse du système en nombre de pas d'échantillonnage).
+        self.water_delay_line = [float(twater0)] * int(params.delay_samples)
 
     def output(self) -> float:
         return self.p.gain_heating * self.xh + self.p.gain_outdoor * self.xo
@@ -139,10 +142,17 @@ class Plant:
         """Applique u pendant un pas d'échantillonnage et met à jour l'état."""
         p = self.p
         tint_before = self.output()
-        self.twater = float(p.effective_water_temp(u_pct, tint_before))
+        tw_eff = float(p.effective_water_temp(u_pct, tint_before))
+        self.twater = tw_eff
+        if p.delay_samples > 0:
+            tw_used = self.water_delay_line.pop(0)
+            self.water_delay_line.append(tw_eff)
+        else:
+            tw_used = tw_eff
+        self.twater_used = tw_used
         self.text = float(text_c)
         ah, ao = p.a_heating, p.a_outdoor
-        self.xh = ah * self.xh + (1.0 - ah) * self.twater
+        self.xh = ah * self.xh + (1.0 - ah) * tw_used
         self.xo = ao * self.xo + (1.0 - ao) * self.text
         self.tint = self.output()
         return self.tint, self.twater, self.text
@@ -162,12 +172,20 @@ class MPCController:
         if n_ctrl > n_pred:
             raise ValueError("L'horizon de commande doit être <= à l'horizon de prédiction")
 
-        # Poids de prédiction : 0 à t+1, puis exponentiels croissants.
+        # Poids de prédiction normalisés (somme 1 hors t+1) x gain.
+        # Le premier poids reste nul (délai d'application à t+1).
         self.w_pred = np.zeros(n_pred)
-        self.w_pred[1:] = p.pred_weight_base ** np.arange(n_pred - 1)
+        if n_pred > 1:
+            raw_pred = p.pred_weight_base ** np.arange(n_pred - 1)
+            raw_pred = raw_pred / np.sum(raw_pred)
+            self.w_pred[1:] = p.pred_weight_gain * raw_pred
 
-        # Poids de commande : exponentiels décroissants sur l'horizon de commande.
-        self.w_cmd = p.cmd_weight_base ** np.arange(n_ctrl)
+        # Poids de commande normalisés (somme 1) x gain.
+        raw_cmd = p.cmd_weight_base ** np.arange(n_ctrl)
+        self.profile_cmd = raw_cmd / np.sum(raw_cmd)
+        self.w_cmd = p.cmd_weight_gain * self.profile_cmd
+
+        self.water_history: list[float] = [0.0] * int(p.delay_samples)
 
         # Modèle affine utilisé pour initialiser l'optimisation non linéaire
         # (prise en compte de la saturation/du plancher T_eau >= T_int).
@@ -182,6 +200,19 @@ class MPCController:
         self.P = p.gain_heating * (self.M_h @ self.S_u) / p.water_gain
         self.tw_base = p.water_offset_c / p.water_gain
         self._bounds = [(p.u_min, p.u_max)] * n_ctrl
+
+    def reset_water_history(self, twater0: float) -> None:
+        self.water_history = [float(twater0)] * int(self.p.delay_samples)
+
+    def record_water_command(self, u_pct: float, tint_before_c: float) -> None:
+        """Enregistre la température d'eau effective pour le retard futur."""
+        d = int(self.p.delay_samples)
+        if d <= 0:
+            return
+        tw = self.p.effective_water_temp(u_pct, tint_before_c)
+        self.water_history.append(float(tw))
+        if len(self.water_history) > d:
+            self.water_history.pop(0)
 
     def _predict_outdoor(self, xo0: float, text_seq: np.ndarray) -> np.ndarray:
         p = self.p
@@ -204,7 +235,7 @@ class MPCController:
         sw = np.sqrt(self.w_pred)[:, None]
         rows.append(sw * self.P)
         rhs.append(-sw[:, 0] * (q - tint_ref))
-        lam_move = p.move_weight * self.w_cmd
+        lam_move = self.w_cmd
         A_move = np.zeros((n_ctrl, n_ctrl))
         b_move = np.zeros(n_ctrl)
         for j in range(n_ctrl):
@@ -228,13 +259,24 @@ class MPCController:
         p = self.p
         ah, ao = p.a_heating, p.a_outdoor
         n_pred, n_ctrl = p.n_pred, p.n_ctrl
+        delay = int(p.delay_samples)
+        buf = list(self.water_history)
+        if len(buf) < delay:
+            buf = [float(buf[0]) if buf else float(xh0)] * (delay - len(buf)) + buf
+        elif len(buf) > delay:
+            buf = buf[-delay:]
         pred = np.empty(n_pred)
         xh, xo = float(xh0), float(xo0)
         for i in range(n_pred):
             uk = float(u_seq[min(i, n_ctrl - 1)])
             tint_now = p.gain_heating * xh + p.gain_outdoor * xo
-            tw = p.effective_water_temp(uk, tint_now)
-            xh = ah * xh + (1.0 - ah) * tw
+            tw_eff = p.effective_water_temp(uk, tint_now)
+            if delay > 0:
+                tw_used = buf.pop(0)
+                buf.append(tw_eff)
+            else:
+                tw_used = tw_eff
+            xh = ah * xh + (1.0 - ah) * tw_used
             xo = ao * xo + (1.0 - ao) * float(text_seq[i])
             pred[i] = p.gain_heating * xh + p.gain_outdoor * xo
         return pred
@@ -248,8 +290,8 @@ class MPCController:
         du[0] = u_seq[0] - u_prev
         if p.n_ctrl > 1:
             du[1:] = np.diff(u_seq)
-        j += float(np.sum(p.move_weight * self.w_cmd * du * du))
-        j += float(np.sum(p.level_weight * self.w_cmd * u_seq * u_seq))
+        j += float(np.sum(self.w_cmd * du * du))
+        j += float(p.level_weight * np.sum(self.w_cmd * u_seq * u_seq))
         return j
 
     def compute(self, state: tuple[float, float], text_forecast: np.ndarray,
@@ -284,6 +326,7 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
     n_steps = int(round(duration_h * 3600.0 / p.dt_s))
     plant = Plant(p, tint0, text0, twater0)
     ctrl = MPCController(p)
+    ctrl.reset_water_history(twater0)
 
     times_s = np.arange(n_steps + 1) * p.dt_s
     text_true = np.array([outdoor_fn(t / 3600.0) for t in times_s])
@@ -320,6 +363,8 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
         )
         u0 = float(u_seq[0])
         u_intervals[k] = u0
+        est_tint_before = p.gain_heating * xh_hat + p.gain_outdoor * xo_hat
+        ctrl.record_water_command(u0, est_tint_before)
         # Le modèle reçoit Text vrai du début de l'intervalle [k, k+1].
         tint_new, twater_new, _ = plant.step(u0, text_true[k])
         twater_eff_intervals[k] = twater_new

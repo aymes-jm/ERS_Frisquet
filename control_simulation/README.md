@@ -24,7 +24,11 @@ réalistes pour une Hydromotrix (environ 42 °C à 39 % pour maintenir 18 °C av
 T_int(0)` afin de respecter exactement la température intérieure initiale.
 
 Le modèle est discrétisé exactement à la période d'échantillonnage
-`T_s = 10 min` (entrées maintenues sur chaque pas).
+`T_s = 10 min` (entrées maintenues sur chaque pas). Un **retard de réponse du
+système** `d = delay_samples` (en nombre d'échantillons) est appliqué à l'entrée
+chauffage : la température d'eau effective issue de la commande au pas `k`
+n'agit sur `x_h` qu'au pas `k + d` (la ligne de retard est initialisée à
+`T_chauffage(0)`).
 
 ### Commande en pourcentage et température d'eau
 
@@ -71,18 +75,26 @@ Le critère minimisé est :
 
 ```text
 J = Σ_{i=1..N_p} w_i (T_int_pred(i) - T_int_ref)²
-    + Σ_{j=1..N_u} λ_j [ R_m (Δu_j)² + R_u (u_j)² ]
+    + Σ_{j=1..N_u} λ_j [ (Δu_j)² + R_u (u_j)² ]
 ```
 
-- **Pondération de la prédiction** : nulle au premier pas (`t+1`, pour tenir
-  compte du délai d'application), puis croissance exponentielle :
-  `w_1 = 0`, `w_i = β_p^(i-2)` pour `i ≥ 2`, avec `β_p = 1,35`.
-- **Pondération de la commande** : décroissance exponentielle sur l'horizon de
-  commande : `λ_j = β_c^(j-1)` avec `β_c = 0,80`.
-- **Lissage / énergie** : `R_m = 0,02` pénalise les variations `Δu_j` (avec
-  `u_0 - u_{-1}` où `u_{-1}` est la commande précédemment appliquée), et
-  `R_u = 0,0001` pénalise le niveau de commande. Le tout avec les poids
-  décroissants `λ_j`.
+Les deux profils exponentiels sont **normalisés (somme = 1)** et multipliés
+par des gains globaux qui règlent leur poids respectif :
+
+- **Sortie prédite** : profil nul au premier pas (`t+1`), puis
+  `p_i = β_p^(i-2)` pour `i ≥ 2`, normalisé par `Σ p_i`, et gain
+  `w_i = K_p · p_i / Σ p_i` avec `β_p = 1,35` et `K_p = 75,0`
+  (`pred_weight_gain`).
+- **Commande** : profil décroissant `q_j = β_c^(j-1)` pour `j = 1..N_u`,
+  normalisé par `Σ q_j`, et gain `λ_j = K_u · q_j / Σ q_j` avec
+  `β_c = 0,80` et `K_u = 0,075` (`cmd_weight_gain`).
+- **Lissage / énergie** : `R_u = level_weight = 0,005` est le poids relatif du
+  niveau de commande `u_j²` par rapport aux variations `Δu_j²` (avec
+  `Δu_1 = u_1 - u_{-1}`, `u_{-1}` étant la commande précédemment appliquée).
+
+Ainsi, modifier `pred_weight_base` ou `cmd_weight_base` ne change que la forme
+de la pondération à somme constante ; les gains `K_p` et `K_u` règlent
+séparément l'importance relative de la poursuite et de la commande.
 
 L'optimisation sous contraintes `0 ≤ u_j ≤ 100` est initialisée par le
 problème linéaire borné (`scipy.optimize.lsq_linear`) puis raffinée par
@@ -98,8 +110,8 @@ extérieure est supposée parfaite, puis quantifiée à 0,1 °C comme une mesure
 Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 
 - `T_int` atteint 18 °C en environ 1,5 h, avec un dépassement maximal de
-  **0,07 °C** et une erreur finale de **−0,05 °C**.
-- Commande maximale **20,8 %** (eau ≈ 32,5 °C), commande moyenne **14,9 %**.
+  **0,08 °C** et une erreur finale de **−0,05 °C**.
+- Commande maximale **20,9 %** (eau ≈ 32,6 °C), commande moyenne **15,0 %**.
 - La commande monte progressivement, redescend après l'atteinte de la
   consigne, puis remonte lentement : l'ambiance extérieure filtrée (`τ = 18 h`)
   continue de se refroidir et il faut davantage d'eau pour maintenir 18 °C.
@@ -111,8 +123,8 @@ Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 Consigne : maintien à `T_int = 18 °C`, avec `T_ext(t) = 10 − 2 t` (t en
 heures), durée 12 h (l'extérieur atteint −14 °C).
 
-- `T_int` reste entre **17,85 et 18,00 °C**, sans dépassement, avec une erreur
-  finale de **−0,07 °C**. La quantification à 0,1 °C et le tout-ou-rien à
+- `T_int` reste entre **17,82 et 18,00 °C**, sans dépassement notable, avec une
+  erreur finale de **−0,06 °C**. La quantification à 0,1 °C et le tout-ou-rien à
   0 % (l'eau reste à `T_int`) conduisent à de brèves impulsions de commande
   de faible amplitude (~0,1–0,5 %) autour de 0,5–1,2 h, visibles comme un
   petit créneau de `Tchauffage` dans le graphe.
@@ -169,10 +181,11 @@ gauche (courbes `Tint`, `Text`, `Tchauffage` et commande en %) et, à droite,
 tous les paramètres de simulation modifiables :
 
 - modèle thermique (`tau_heating_h`, `tau_outdoor_h`, gains, quantification) ;
-- échantillonnage et horizons (`dt_s`, `n_pred`, `n_ctrl`) ;
+- échantillonnage, horizons et retard (`dt_s`, `n_pred`, `n_ctrl`,
+  `delay_samples`) ;
 - actionneur et bornes (`water_offset_c`, `water_gain`, `u_min`, `u_max`) ;
-- pondérations MPC (`pred_weight_base`, `cmd_weight_base`, `move_weight`,
-  `level_weight`) ;
+- pondérations MPC normalisées (`pred_weight_base`, `pred_weight_gain`,
+  `cmd_weight_base`, `cmd_weight_gain`, `level_weight`) ;
 - paramètres initiaux, pentes extérieures, consignes et durées des deux
   simulations.
 

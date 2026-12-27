@@ -50,6 +50,7 @@ def _field_specs():
             ("dt_s", "Période d'échantillonnage", "s", "float", p.dt_s),
             ("n_pred", "Horizon de prédiction", "pas", "int", p.n_pred),
             ("n_ctrl", "Horizon de commande", "pas", "int", p.n_ctrl),
+            ("delay_samples", "Retard de réponse système", "pas", "int", p.delay_samples),
         ]),
         ("Actionneur et bornes", [
             ("water_offset_c", "Offset calibration eau", "°C", "float", p.water_offset_c),
@@ -58,10 +59,11 @@ def _field_specs():
             ("u_max", "Commande maximale", "%", "float", p.u_max),
         ]),
         ("Pondérations MPC", [
-            ("pred_weight_base", "Croissance poids prédiction", "", "float", p.pred_weight_base),
-            ("cmd_weight_base", "Décroissance poids commande", "", "float", p.cmd_weight_base),
-            ("move_weight", "Poids variations Δu²", "", "float", p.move_weight),
-            ("level_weight", "Poids niveau u²", "", "float", p.level_weight),
+            ("pred_weight_base", "Base exp. prédiction", "", "float", p.pred_weight_base),
+            ("pred_weight_gain", "Gain poids prédiction", "", "float", p.pred_weight_gain),
+            ("cmd_weight_base", "Base exp. commande", "", "float", p.cmd_weight_base),
+            ("cmd_weight_gain", "Gain poids commande", "", "float", p.cmd_weight_gain),
+            ("level_weight", "Poids relatif niveau u²", "", "float", p.level_weight),
         ]),
         ("Simulation 1", [
             ("sim1_tint0", "Tint initiale", "°C", "float", 16.0),
@@ -84,9 +86,10 @@ def _field_specs():
 
 PARAM_KEYS = {
     "tau_heating_h", "tau_outdoor_h", "gain_heating", "gain_outdoor",
-    "quantization_c", "dt_s", "n_pred", "n_ctrl", "water_offset_c",
-    "water_gain", "u_min", "u_max", "pred_weight_base", "cmd_weight_base",
-    "move_weight", "level_weight",
+    "quantization_c", "dt_s", "n_pred", "n_ctrl", "delay_samples",
+    "water_offset_c", "water_gain", "u_min", "u_max",
+    "pred_weight_base", "pred_weight_gain", "cmd_weight_base",
+    "cmd_weight_gain", "level_weight",
 }
 
 
@@ -253,18 +256,22 @@ class SimulationGUI:
             raise ValueError("la quantification doit être ≥ 0")
         if vals["dt_s"] <= 0:
             raise ValueError("la période d'échantillonnage doit être > 0")
-        if vals["n_pred"] < 1 or vals["n_ctrl"] < 1:
-            raise ValueError("les horizons doivent être ≥ 1 pas")
+        if vals["n_pred"] < 2 or vals["n_ctrl"] < 1:
+            raise ValueError("n_pred doit être ≥ 2 pas et n_ctrl ≥ 1 pas")
         if vals["n_ctrl"] > vals["n_pred"]:
             raise ValueError("l'horizon de commande doit être ≤ horizon de prédiction")
+        if vals["delay_samples"] < 0:
+            raise ValueError("le retard de réponse doit être ≥ 0 échantillon")
         if vals["water_gain"] <= 0:
             raise ValueError("le gain de calibration eau doit être > 0")
         if vals["u_min"] >= vals["u_max"]:
             raise ValueError("u_min doit être strictement inférieur à u_max")
         if vals["pred_weight_base"] <= 0 or vals["cmd_weight_base"] <= 0:
             raise ValueError("les bases des pondérations doivent être > 0")
-        if vals["move_weight"] < 0 or vals["level_weight"] < 0:
-            raise ValueError("les poids de commande doivent être ≥ 0")
+        if vals["pred_weight_gain"] < 0 or vals["cmd_weight_gain"] < 0:
+            raise ValueError("les gains de pondération doivent être ≥ 0")
+        if vals["level_weight"] < 0:
+            raise ValueError("le poids relatif du niveau u² doit être ≥ 0")
         for idx in (1, 2):
             if vals[f"sim{idx}_duration_h"] <= 0:
                 raise ValueError(f"la durée de la simulation {idx} doit être > 0")
