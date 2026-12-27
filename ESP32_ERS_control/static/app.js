@@ -1,43 +1,100 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
+function setApplyState(kind,state){
+  var e=document.getElementById(kind+'_state');if(!e){return;}
+  e.textContent=state;
+  var cls=state==='en cours'?'loading':(state==='appliqué'?'applied':'standby');
+  e.className='apply-state state-'+cls;
+}
 var dirty={auto:false,manual:false,cfg:false};
-function trackForm(id,key){var f=document.getElementById(id);if(!f){return;}f.addEventListener('input',function(){dirty[key]=true;});f.addEventListener('change',function(){dirty[key]=true;});}
-trackForm('form-auto','auto');
-trackForm('form-manual','manual');
-trackForm('form-config','cfg');
+var applyState={auto:'standby',config:'standby'};
+function trackForm(id,dirtyKey,stateKey){
+  var f=document.getElementById(id);if(!f){return;}
+  function changed(){
+    dirty[dirtyKey]=true;
+    if(stateKey&&applyState[stateKey]!=='en cours'){
+      applyState[stateKey]='standby';setApplyState(stateKey,'standby');
+    }
+  }
+  f.addEventListener('input',changed);
+  f.addEventListener('change',changed);
+}
+trackForm('form-auto','auto','auto');
+trackForm('form-manual','manual',null);
+trackForm('form-config','cfg','config');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
+function applyData(d){
+  setText('utc',d.utc);setText('valid_count',d.valid_count);setText('last_read_utc',d.last_read_utc);
+  setText('int_temp',d.int_temp);setText('int_hum',d.int_hum);setText('int_press',d.int_press);
+  setText('ext_temp',d.ext_temp);setText('ext_unit',d.ext_unit);setText('ext_hum',d.ext_hum);
+  setText('wind_act',d.wind_act);setText('wind_unit',d.wind_unit);setText('wind_avg',d.wind_avg);
+  setText('wind_max',d.wind_max);setText('wind_dir',d.wind_dir);setText('ext_last_utc',d.ext_last_utc);
+  setText('err',d.err);
+  var errEl=document.getElementById('err');
+  if(errEl){errEl.className=(d.err==='Aucune')?'ok':'err';}
+  setText('cmd_status',d.status);setText('elapsed',d.elapsed);
+  setText('control_mode',d.control_mode==='auto'?'AUTO (MPC)':'MANUEL');
+  setText('mpc_model',d.mpc_model);
+  setText('indoor_state',d.indoor_ok?'OK':'absent');
+  setText('outdoor_state',d.outdoor_ok?'OK':'absent (repli Tint seul)');
+  setText('mpc_status',d.mpc_status);
+  setText('active_cmd',d.active_cmd===null?'--':d.active_cmd);
+  setText('active_tw',d.active_tw===null?'--':Number(d.active_tw).toFixed(1));
+  setText('next_cmd',d.next_cmd);
+  setText('auto_msg',d.auto_msg||'');
+  setText('config_msg',d.config_msg||'');
+  if(!dirty.auto){setInput('auto_setpoint',Number(d.auto_setpoint).toFixed(1),'auto');setInput('max_cmd',d.max_cmd,'auto');}
+  if(d.auto_mode!==undefined){setSelect('auto_mode',d.auto_mode,'auto');}
+  setSelect('mode',d.last_sent_mode,'manual');
+  setInput('consigne',d.last_sent_setpoint,'manual');
+  if(d.mpc_params){
+    var ck=['n_pred','n_ctrl','delay_samples','tau_outdoor_h','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight','tau_heating_h_eco','gain_heating_eco','gain_outdoor_eco','tau_heating_h_confort','gain_heating_confort','gain_outdoor_confort','tau_heating_h_hors_gel','gain_heating_hors_gel','gain_outdoor_hors_gel'];
+    for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
+  }
+}
 function refreshData(){
   var ctrl=null;var timer=null;var opts={cache:'no-store'};
   if(typeof AbortController!=='undefined'){ctrl=new AbortController();opts.signal=ctrl.signal;timer=setTimeout(function(){ctrl.abort();},4000);}
-  fetch('/data',opts).then(function(r){return r.json();}).then(function(d){
-    setText('utc',d.utc);setText('valid_count',d.valid_count);setText('last_read_utc',d.last_read_utc);
-    setText('int_temp',d.int_temp);setText('int_hum',d.int_hum);setText('int_press',d.int_press);
-    setText('ext_temp',d.ext_temp);setText('ext_unit',d.ext_unit);setText('ext_hum',d.ext_hum);
-    setText('wind_act',d.wind_act);setText('wind_unit',d.wind_unit);setText('wind_avg',d.wind_avg);
-    setText('wind_max',d.wind_max);setText('wind_dir',d.wind_dir);setText('ext_last_utc',d.ext_last_utc);
-    setText('err',d.err);
-    var errEl=document.getElementById('err');
-    if(errEl){errEl.className=(d.err==='Aucune')?'ok':'err';}
-    setText('cmd_status',d.status);setText('elapsed',d.elapsed);
-    setText('control_mode',d.control_mode==='auto'?'AUTO (MPC)':'MANUEL');
-    setText('mpc_model',d.mpc_model);
-    setText('indoor_state',d.indoor_ok?'OK':'absent');
-    setText('outdoor_state',d.outdoor_ok?'OK':'absent (repli Tint seul)');
-    setText('mpc_status',d.mpc_status);
-    setText('active_cmd',d.active_cmd===null?'--':d.active_cmd);
-    setText('active_tw',d.active_tw===null?'--':Number(d.active_tw).toFixed(1));
-    setText('next_cmd',d.next_cmd);
-    setText('auto_msg',d.auto_msg||'--');
-    setText('config_msg',d.config_msg||'--');
-    if(!dirty.auto){setInput('auto_setpoint',Number(d.auto_setpoint).toFixed(1),'auto');setInput('max_cmd',d.max_cmd,'auto');}
-    setSelect('mode',d.last_sent_mode,'manual');
-    setInput('consigne',d.last_sent_setpoint,'manual');
-    if(d.mpc_params){
-      var ck=['n_pred','n_ctrl','delay_samples','tau_heating_h','tau_outdoor_h','gain_heating','gain_outdoor','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight'];
-      for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
-    }
-  }).catch(function(){}).then(function(){if(timer){clearTimeout(timer);}setTimeout(refreshData,2000);});
+  fetch('/data',opts).then(function(r){return r.json();}).then(applyData).catch(function(){}).then(function(){if(timer){clearTimeout(timer);}setTimeout(refreshData,2000);});
 }
+function formQuery(f){
+  var parts=[];var els=f.elements;
+  for(var i=0;i<els.length;i++){
+    var el=els[i];if(!el.name||el.disabled||el.type==='submit'){continue;}
+    parts.push(encodeURIComponent(el.name)+'='+encodeURIComponent(el.value));
+  }
+  return parts.join('&');
+}
+function submitForm(kind,form){
+  if(applyState[kind]==='en cours'){return;}
+  var action=form.getAttribute('action')||'/';
+  var q=formQuery(form);
+  var url=action+(q?('?'+q):'');
+  setApplyState(kind,'en cours');
+  fetch(url,{cache:'no-store'}).then(function(r){
+    if(!r.ok){throw new Error('HTTP '+r.status);}
+    return fetch('/data',{cache:'no-store'});
+  }).then(function(r){return r.json();}).then(function(d){
+    var ok;
+    if(kind==='auto'){
+      ok=(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
+      dirty.auto=false;
+    }else{
+      ok=(d.config_msg==='Configuration MPC appliquée');
+      dirty.cfg=false;
+    }
+    setApplyState(kind,ok?'appliqué':'standby');
+    applyData(d);
+  }).catch(function(){
+    setApplyState(kind,'standby');
+  });
+}
+(function(){
+  var fa=document.getElementById('form-auto');
+  if(fa){fa.addEventListener('submit',function(e){e.preventDefault();submitForm('auto',fa);});}
+  var fc=document.getElementById('form-config');
+  if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
+})();
 refreshData();
 
 var chartWindow=21600;
@@ -61,7 +118,7 @@ function drawAxes(ctx,left,top,pw,ph,W){
   }
   var wh=Math.round(W/3600);
   var xl=[left,left+pw/3,left+2*pw/3,left+pw];
-  var xlab=['-'+wh+' h','-'+Math.round(wh*2/3)+' h','-'+Math.round(wh/3)+' h','maintenant'];
+  var xlab=['-'+wh+' h','-'+Math.round(wh*2/3)+' h','-'+Math.round(wh/3)+' h','- 0h'];
   ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';
   for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}
   ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.beginPath();

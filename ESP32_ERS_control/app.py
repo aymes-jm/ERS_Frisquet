@@ -1,8 +1,9 @@
 # Frisquet-ERS-control — régulation MPC et monitoring sur ESP32
 # ----------------------------------------------------------------
 # - Capteurs MQTT : Tint sur tele/LAMPESALON/SENSOR, Text sur tele/WIND/SENSOR
-# - Régulation automatique en mode ECO (0) : consigne = température intérieure
-#   demandée (°C), commande max en % paramétrable, MPC embarqué (control.py)
+# - Régulation automatique : consigne = température intérieure demandée (°C),
+#   commande max en % paramétrable, mode de commande ECO/CONFORT/HORS GEL,
+#   MPC embarqué (control.py), paramètres thermiques propres à chaque mode
 # - Repli : perte Text -> modèle Tint seul ; perte Tint -> HORS GEL 0 %
 # - Mode manuel débrayable, avec commande ECO/CONFORT/HORS GEL et auto-repeat
 # - Commande logique toutes les 10 min = 2 groupes de 3 trames ERS à +30 s
@@ -85,6 +86,8 @@ ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
 ERS_CUT_WIFI_DURING_TX = False
 AUTO_REPEAT_PERIOD_MS = CONTROL_PERIOD_MS
 MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
+MODE_KEYS = {0: "eco", 3: "confort", 4: "hors_gel"}
+AUTO_MODES = (0, 3, 4)
 
 # --- État global du capteur / page web ---
 valid_count = 0          # compteur 16 bits : 0..65535
@@ -113,6 +116,7 @@ wind_speed_unit = "m/s"
 
 # --- Configuration persistée (pilotage / régulation) ---
 control_mode = "auto"    # "auto" (régulation MPC) ou "manual"
+auto_mode = 0            # mode de commande auto : 0=ECO, 3=CONFORT, 4=HORS GEL
 auto_setpoint_c = 18.0   # consigne température intérieure demandée (°C)
 max_cmd_pct = 100        # commande maximale paramétrable (%)
 manual_mode = 0          # 0=ECO, 3=CONFORT, 4=HORS GEL
@@ -131,16 +135,38 @@ MPC_FIELD_DEFS = (
     ("n_pred", "Horizon prédiction Np (pas)", True, 12, 1, 48, 1),
     ("n_ctrl", "Horizon commande Nu (pas)", True, 6, 1, 24, 1),
     ("delay_samples", "Retard d (pas)", True, 0, 0, 24, 1),
-    ("tau_heating_h", "Constante chauffage (h)", False, 2.0, 0.5, 12.0, 0.1),
     ("tau_outdoor_h", "Constante extérieur (h)", False, 18.0, 4.0, 72.0, 0.5),
-    ("gain_heating", "Gain K_h", False, 0.35, 0.05, 0.95, 0.01),
-    ("gain_outdoor", "Gain K_o", False, 0.65, 0.05, 0.95, 0.01),
     ("pred_weight_base", "Base poids prédiction", False, 1.35, 1.0, 3.0, 0.01),
     ("pred_weight_gain", "Gain poids prédiction", False, 75.0, 1.0, 500.0, 1.0),
     ("cmd_weight_base", "Base poids commande", False, 0.8, 0.3, 1.0, 0.01),
     ("cmd_weight_gain", "Gain poids commande", False, 0.075, 0.001, 5.0, 0.001),
     ("level_weight", "Poids niveau commande", False, 0.005, 0.0, 0.5, 0.001),
 )
+
+# Paramètres thermiques propres à chaque mode de commande (0=ECO, 3=CONFORT,
+# 4=HORS GEL). Même format que MPC_FIELD_DEFS.
+MODE_MPC_FIELD_DEFS = (
+    ("tau_heating_h", "Constante chauffage (h)", False, 2.0, 0.5, 12.0, 0.1),
+    ("gain_heating", "Gain K_h", False, 0.35, 0.05, 0.95, 0.01),
+    ("gain_outdoor", "Gain K_o", False, 0.65, 0.05, 0.95, 0.01),
+)
+
+
+def _new_mode_defaults():
+    d = {}
+    for field in MODE_MPC_FIELD_DEFS:
+        d[field[0]] = field[3]
+    return d
+
+
+def _new_all_mode_params():
+    out = {}
+    for m in AUTO_MODES:
+        out[m] = _new_mode_defaults()
+    return out
+
+
+mpc_mode_params = _new_all_mode_params()
 
 # --- État de la commande ERS / régulation ---
 cmd_status = "Aucune commande"
@@ -540,24 +566,59 @@ def _mpc_values_from_current():
     return vals
 
 
-def _build_mpc(vals):
+def _copy_mode_params():
+    out = {}
+    for m in AUTO_MODES:
+        src = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
+        dest = _new_mode_defaults()
+        if isinstance(src, dict):
+            for field in MODE_MPC_FIELD_DEFS:
+                name = field[0]
+                if name in src:
+                    try:
+                        v = float(src[name])
+                        dest[name] = _clamp(v, field[4], field[5])
+                    except Exception:
+                        pass
+        out[m] = dest
+    return out
+
+
+def _build_mpc(vals, mode_vals):
     kwargs = {}
     for field in MPC_FIELD_DEFS:
         name = field[0]
         val = vals[name]
         kwargs[name] = int(val) if field[2] else float(val)
+    for field in MODE_MPC_FIELD_DEFS:
+        kwargs[field[0]] = float(mode_vals[field[0]])
     return MPCController(**kwargs)
 
 
 def save_config():
+    modes_cfg = {}
+    for m in AUTO_MODES:
+        src = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
+        if not isinstance(src, dict):
+            src = _new_mode_defaults()
+        mcfg = {}
+        for field in MODE_MPC_FIELD_DEFS:
+            name = field[0]
+            try:
+                mcfg[name] = float(src.get(name, field[3]))
+            except Exception:
+                mcfg[name] = float(field[3])
+        modes_cfg[MODE_KEYS[m]] = mcfg
     cfg = {
         "control_mode": control_mode,
+        "auto_mode": int(auto_mode),
         "auto_setpoint_c": float(auto_setpoint_c),
         "max_cmd_pct": int(max_cmd_pct),
         "manual_mode": int(manual_mode),
         "manual_setpoint": int(manual_setpoint),
         "has_manual_command": bool(has_manual_command),
         "mpc": _mpc_values_from_current(),
+        "mpc_modes": modes_cfg,
     }
     try:
         with open(CONFIG_PATH, "w") as fh:
@@ -567,8 +628,9 @@ def save_config():
 
 
 def load_config():
-    global control_mode, auto_setpoint_c, max_cmd_pct, manual_mode
-    global manual_setpoint, has_manual_command, mpc, config_loaded
+    global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct, manual_mode
+    global manual_setpoint, has_manual_command, mpc, mpc_mode_params
+    global config_loaded
     cfg = {}
     try:
         with open(CONFIG_PATH, "r") as fh:
@@ -579,6 +641,12 @@ def load_config():
         cfg = {}
 
     control_mode = "manual" if cfg.get("control_mode") == "manual" else "auto"
+    try:
+        auto_mode = int(cfg.get("auto_mode", 0))
+    except Exception:
+        auto_mode = 0
+    if auto_mode not in AUTO_MODES:
+        auto_mode = 0
     try:
         auto_setpoint_c = _clamp(float(cfg.get("auto_setpoint_c", 18.0)),
                                  5.0, 30.0)
@@ -603,26 +671,63 @@ def load_config():
 
     vals = _mpc_defaults()
     raw_mpc = cfg.get("mpc")
-    if isinstance(raw_mpc, dict):
-        for field in MPC_FIELD_DEFS:
-            name = field[0]
-            if name not in raw_mpc:
-                continue
-            try:
-                if field[2]:
-                    v = int(raw_mpc[name])
-                else:
-                    v = float(raw_mpc[name])
-            except Exception:
-                continue
-            lo = field[4]
-            hi = field[5]
-            if name == "n_ctrl":
-                hi = min(hi, int(vals.get("n_pred", 12)))
-            vals[name] = int(_clamp(v, lo, hi)) if field[2] else _clamp(v, lo, hi)
+    if not isinstance(raw_mpc, dict):
+        raw_mpc = {}
+    for field in MPC_FIELD_DEFS:
+        name = field[0]
+        if name not in raw_mpc:
+            continue
+        try:
+            if field[2]:
+                v = int(raw_mpc[name])
+            else:
+                v = float(raw_mpc[name])
+        except Exception:
+            continue
+        lo = field[4]
+        hi = field[5]
+        if name == "n_ctrl":
+            hi = min(hi, int(vals.get("n_pred", 12)))
+        vals[name] = int(_clamp(v, lo, hi)) if field[2] else _clamp(v, lo, hi)
     if vals["n_ctrl"] > vals["n_pred"]:
         vals["n_ctrl"] = vals["n_pred"]
-    mpc = _build_mpc(vals)
+
+    # Migration de l'ancien format : les anciens champs thermiques globaux
+    # deviennent les valeurs par défaut des 3 modes, puis sont surchargés par
+    # "mpc_modes" s'il existe.
+    legacy_mode = _new_mode_defaults()
+    for field in MODE_MPC_FIELD_DEFS:
+        name = field[0]
+        if name not in raw_mpc:
+            continue
+        try:
+            v = float(raw_mpc[name])
+        except Exception:
+            continue
+        legacy_mode[name] = _clamp(v, field[4], field[5])
+
+    raw_modes = cfg.get("mpc_modes")
+    if not isinstance(raw_modes, dict):
+        raw_modes = {}
+    new_modes = {}
+    for m in AUTO_MODES:
+        mv = {}
+        for field in MODE_MPC_FIELD_DEFS:
+            mv[field[0]] = legacy_mode[field[0]]
+        raw_m = raw_modes.get(MODE_KEYS[m])
+        if isinstance(raw_m, dict):
+            for field in MODE_MPC_FIELD_DEFS:
+                name = field[0]
+                if name not in raw_m:
+                    continue
+                try:
+                    v = float(raw_m[name])
+                except Exception:
+                    continue
+                mv[name] = _clamp(v, field[4], field[5])
+        new_modes[m] = mv
+    mpc_mode_params = new_modes
+    mpc = _build_mpc(vals, mpc_mode_params[auto_mode])
     config_loaded = True
 
 
@@ -695,6 +800,33 @@ def _json_str(value):
     return '"' + s + '"'
 
 
+def _mpc_params_json():
+    parts = []
+    for field in MPC_FIELD_DEFS:
+        name = field[0]
+        if field[2]:
+            parts.append('"%s":%d' % (name, int(getattr(mpc, name))))
+        else:
+            parts.append('"%s":%s' % (name, str(float(getattr(mpc, name)))))
+    # Compatibilité : valeurs du mode auto actif sans suffixe.
+    for field in MODE_MPC_FIELD_DEFS:
+        name = field[0]
+        parts.append('"%s":%s' % (name, str(float(getattr(mpc, name)))))
+    for m in AUTO_MODES:
+        suffix = MODE_KEYS[m]
+        mv = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
+        for field in MODE_MPC_FIELD_DEFS:
+            name = field[0]
+            val = field[3]
+            if isinstance(mv, dict) and name in mv:
+                try:
+                    val = float(mv[name])
+                except Exception:
+                    pass
+            parts.append('"%s_%s":%s' % (name, suffix, str(float(val))))
+    return "{" + ",".join(parts) + "}"
+
+
 def build_data_json():
     now_ms = time.ticks_ms()
     err = "Aucune" if last_error is None else last_error
@@ -716,19 +848,7 @@ def build_data_json():
     model = last_auto_model if last_auto_model is not None else mpc.last_model
     indoor_s = "true" if indoor_ok else "false"
     outdoor_s = "true" if outdoor_ok else "false"
-    mpc_params_s = (
-        '{"n_pred":%d,"n_ctrl":%d,"delay_samples":%d,'
-        '"tau_heating_h":%s,"tau_outdoor_h":%s,'
-        '"gain_heating":%s,"gain_outdoor":%s,'
-        '"pred_weight_base":%s,"pred_weight_gain":%s,'
-        '"cmd_weight_base":%s,"cmd_weight_gain":%s,"level_weight":%s}'
-        % (int(mpc.n_pred), int(mpc.n_ctrl), int(mpc.delay_samples),
-           str(float(mpc.tau_heating_h)), str(float(mpc.tau_outdoor_h)),
-           str(float(mpc.gain_heating)), str(float(mpc.gain_outdoor)),
-           str(float(mpc.pred_weight_base)), str(float(mpc.pred_weight_gain)),
-           str(float(mpc.cmd_weight_base)), str(float(mpc.cmd_weight_gain)),
-           str(float(mpc.level_weight)))
-    )
+    mpc_params_s = _mpc_params_json()
     return (
         '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
         '"int_temp":%s,"int_hum":%s,"int_press":%s,'
@@ -736,7 +856,7 @@ def build_data_json():
         '"wind_act":%s,"wind_avg":%s,"wind_max":%s,'
         '"wind_unit":%s,"wind_dir":%s,"ext_last_utc":%s,'
         '"err":%s,"status":%s,"elapsed":%s,'
-        '"control_mode":%s,"auto_setpoint":%.2f,"max_cmd":%d,'
+        '"control_mode":%s,"auto_mode":%d,"auto_setpoint":%.2f,"max_cmd":%d,'
         '"manual_mode":%d,"manual_setpoint":%d,'
         '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
         '"indoor_ok":%s,"outdoor_ok":%s,'
@@ -757,7 +877,8 @@ def build_data_json():
            _json_str(wind_speed_unit or ""), _json_str(_wind_dir_text()),
            _json_str(ext_last_read_utc), _json_str(err),
            _json_str(_status_text()), _json_str(_elapsed_text()),
-           _json_str(control_mode), float(auto_setpoint_c), int(max_cmd_pct),
+           _json_str(control_mode), int(auto_mode),
+           float(auto_setpoint_c), int(max_cmd_pct),
            int(manual_mode), int(manual_setpoint),
            _json_str(mpc_status), _json_str(_model_text(model)),
            mpc_last_s, indoor_s, outdoor_s,
@@ -847,10 +968,11 @@ def parse_query(query):
 
 
 def apply_mpc_config(query):
-    global mpc, config_msg, next_periodic_ms
+    global mpc, mpc_mode_params, config_msg, next_periodic_ms
     params = parse_query(query)
     current = _mpc_values_from_current()
     new_vals = dict(current)
+    new_modes = _copy_mode_params()
     changed = False
     for field in MPC_FIELD_DEFS:
         name, label, is_int, default, lo, hi, step = field
@@ -878,6 +1000,41 @@ def apply_mpc_config(query):
                 return False
             new_vals[name] = float(value)
         changed = True
+
+    # Champs thermiques par mode : soit le nom suffixé (ex.
+    # tau_heating_h_eco), soit l'ancien nom global appliqué aux 3 modes.
+    for field in MODE_MPC_FIELD_DEFS:
+        name, label, is_int, default, lo, hi, step = field
+        if name in params:
+            value = parse_float(params[name])
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % name
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    name, lo, hi)
+                return False
+            for m in AUTO_MODES:
+                new_modes[m][name] = float(value)
+            changed = True
+    for m in AUTO_MODES:
+        suffix = MODE_KEYS[m]
+        for field in MODE_MPC_FIELD_DEFS:
+            name, label, is_int, default, lo, hi, step = field
+            key = "%s_%s" % (name, suffix)
+            if key not in params:
+                continue
+            value = parse_float(params[key])
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % key
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    key, lo, hi)
+                return False
+            new_modes[m][name] = float(value)
+            changed = True
+
     if not changed:
         config_msg = "Erreur config : aucun paramètre fourni"
         return False
@@ -885,11 +1042,12 @@ def apply_mpc_config(query):
         config_msg = "Erreur config : Nu doit être <= Np"
         return False
     try:
-        new_mpc = _build_mpc(new_vals)
+        new_mpc = _build_mpc(new_vals, new_modes[auto_mode])
     except Exception as e:
         config_msg = "Erreur config : %s" % e
         return False
     mpc = new_mpc
+    mpc_mode_params = new_modes
     reset_mpc_runtime()
     config_msg = "Configuration MPC appliquée"
     save_config()
@@ -899,11 +1057,29 @@ def apply_mpc_config(query):
 
 
 def apply_auto_config(query):
-    global control_mode, auto_setpoint_c, max_cmd_pct
+    global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct
     global next_periodic_ms, next_auto_ms, last_manual_mode
-    global failsafe_active, auto_msg, pending_group1, pending_group2
+    global failsafe_active, auto_msg, pending_group1, pending_group2, mpc
     params = parse_query(query)
     changed = False
+    mode_changed = False
+    new_mode = auto_mode
+    new_sp = auto_setpoint_c
+    new_max = max_cmd_pct
+
+    raw_mode = params.get("mode")
+    if raw_mode is None:
+        raw_mode = params.get("auto_mode")
+    if raw_mode is not None:
+        value = parse_int(raw_mode)
+        if value not in AUTO_MODES:
+            auto_msg = "Erreur : mode de commande invalide (0, 3 ou 4)"
+            return False
+        if value != new_mode:
+            new_mode = int(value)
+            mode_changed = True
+        changed = True
+
     raw_sp = params.get("consigne")
     if raw_sp is None:
         raw_sp = params.get("setpoint")
@@ -912,7 +1088,7 @@ def apply_auto_config(query):
         if value is None or value < 5.0 or value > 30.0:
             auto_msg = "Erreur : consigne intérieure invalide (5..30 °C)"
             return False
-        auto_setpoint_c = float(value)
+        new_sp = float(value)
         changed = True
     raw_max = params.get("max_cmd")
     if raw_max is None:
@@ -922,12 +1098,22 @@ def apply_auto_config(query):
         if value is None or value < 0 or value > 100:
             auto_msg = "Erreur : commande max invalide (0..100 %)"
             return False
-        max_cmd_pct = int(value)
+        new_max = int(value)
         changed = True
     if not changed:
         auto_msg = "Erreur : paramètres de régulation manquants"
         return False
 
+    auto_mode = new_mode
+    auto_setpoint_c = new_sp
+    max_cmd_pct = new_max
+    if mode_changed and mpc is not None:
+        try:
+            mpc = _build_mpc(_mpc_values_from_current(),
+                             mpc_mode_params[auto_mode])
+        except Exception as e:
+            auto_msg = "Erreur : reconstruction MPC : %s" % e
+            return False
     control_mode = "auto"
     next_auto_ms = None
     last_manual_mode = None
@@ -936,8 +1122,8 @@ def apply_auto_config(query):
     pending_group2 = None
     next_periodic_ms = time.ticks_ms()
     reset_mpc_runtime()
-    auto_msg = "Régulation activée : consigne %.1f °C, commande max %d %%" % (
-        auto_setpoint_c, max_cmd_pct)
+    auto_msg = "Régulation activée : mode %s, consigne %.1f °C, commande max %d %%" % (
+        MODE_NAMES[auto_mode], auto_setpoint_c, max_cmd_pct)
     save_config()
     return True
 
@@ -1463,7 +1649,7 @@ def main():
                         else:
                             mpc_status = "MPC complet : %.1f -> %d %%" % (
                                 float(last_temp), u_int)
-                        pending_group1 = (0, u_int, "mpc")
+                        pending_group1 = (auto_mode, u_int, "mpc")
                     except Exception as e:
                         mpc_status = "Erreur MPC : %s" % e
                         print("MPC ERR", repr(e))
@@ -1511,9 +1697,10 @@ def main():
                 print("ERS REPEAT GROUP1 mode=%d setpoint=%d battery=%d" % (
                     mode, setpoint, ERS_BATTERY))
             elif source == "mpc":
-                cmd_status = "Auto ECO %d%% : groupe 1/2 envoyé" % setpoint
-                print("ERS AUTO GROUP1 mode=0 setpoint=%d battery=%d" % (
-                    setpoint, ERS_BATTERY))
+                cmd_status = "Auto %s %d%% : groupe 1/2 envoyé" % (
+                    MODE_NAMES[mode], setpoint)
+                print("ERS AUTO GROUP1 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
             else:
                 cmd_status = "Auto HORS GEL 0% : groupe 1/2 envoyé"
                 print("ERS FAILSAFE GROUP1 mode=4 setpoint=0 battery=%d" % (
@@ -1547,9 +1734,10 @@ def main():
                     print("ERS REPEAT GROUP2 mode=%d setpoint=%d battery=%d" % (
                         mode, setpoint, ERS_BATTERY))
                 elif source == "mpc":
-                    cmd_status = "Auto ECO %d%% : envoyé (2 groupes)" % setpoint
-                    print("ERS AUTO GROUP2 mode=0 setpoint=%d battery=%d" % (
-                        setpoint, ERS_BATTERY))
+                    cmd_status = "Auto %s %d%% : envoyé (2 groupes)" % (
+                        MODE_NAMES[mode], setpoint)
+                    print("ERS AUTO GROUP2 mode=%d setpoint=%d battery=%d" % (
+                        mode, setpoint, ERS_BATTERY))
                 else:
                     cmd_status = "Auto HORS GEL 0% : envoyé (2 groupes)"
                     print("ERS FAILSAFE GROUP2 mode=4 setpoint=0 battery=%d" % (

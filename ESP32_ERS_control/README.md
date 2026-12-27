@@ -15,7 +15,8 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
   825 µs), groupes de 3 trames espacées de 250 ms.
 - `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
 - `static/index.html`, `static/style.css`, `static/app.js` (+ `.gz`) — page
-  web statique `Frisquet-ERS-control` (remplie via `/data`) et graphique 6 h.
+  web statique `Frisquet-ERS-control` (remplie via `/data`), graphiques 6 h
+  températures et commande/Tchauffage, et section d'explications des paramètres.
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
   (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
 - `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
@@ -39,10 +40,14 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 La consigne automatique est une **température intérieure demandée (°C)**
 (paramétrable sur la page, bornes 5–30 °C). Toutes les 10 minutes, le MPC
 calcule une commande en % bornée entre `0` et la **commande maximale** (`max_cmd`)
-et l'envoie en mode **ECO (0)**. Commande logique = 2 groupes ERS espacés de
-30 s, chaque groupe = 3 trames ERS espacées de 250 ms. Seule cette commande
-logique est comptée comme une décision ; l'auto-répétition manuelle suit la
-même période de 10 min.
+et l'envoie dans le **mode de commande automatique** choisi : ECO (0, défaut),
+CONFORT (3) ou HORS GEL (4). Chaque mode de commande dispose de ses propres
+paramètres thermiques `tau_heating_h`, `gain_heating` (`K_h`) et `gain_outdoor`
+(`K_o`) ; les autres réglages MPC sont communs. Commande logique = 2 groupes
+ERS espacés de 30 s, chaque groupe = 3 trames ERS espacées de 250 ms. Seule
+cette commande logique est comptée comme une décision ; l'auto-répétition
+manuelle suit la même période de 10 min. En cas de perte de `Tint`, la sécurité
+force HORS GEL (4) à 0 % quel que soit le mode automatique sélectionné.
 
 Le modèle embarqué reprend celui de `control_simulation/` :
 
@@ -93,15 +98,20 @@ bornes de validation :
 | `n_pred` (`Np`) | 12 | 1–48 |
 | `n_ctrl` (`Nu`) | 6 | 1–24 et `Nu <= Np` |
 | `delay_samples` (`d`) | 0 | 0–24 |
-| `tau_heating_h` | 2,0 | 0,5–12 |
 | `tau_outdoor_h` | 18,0 | 4–72 |
-| `gain_heating` | 0,35 | 0,05–0,95 |
-| `gain_outdoor` | 0,65 | 0,05–0,95 |
+| `tau_heating_h_<mode>` | 2,0 | 0,5–12 |
+| `gain_heating_<mode>` (`K_h`) | 0,35 | 0,05–0,95 |
+| `gain_outdoor_<mode>` (`K_o`) | 0,65 | 0,05–0,95 |
 | `pred_weight_base` | 1,35 | 1,0–3,0 |
 | `pred_weight_gain` | 75,0 | 1–500 |
 | `cmd_weight_base` | 0,80 | 0,3–1,0 |
 | `cmd_weight_gain` | 0,075 | 0,001–5 |
 | `level_weight` | 0,005 | 0–0,5 |
+
+`<mode>` vaut `eco`, `confort` ou `hors_gel` : les trois paramètres thermiques
+`tau_heating_h`, `gain_heating` et `gain_outdoor` sont stockés séparément pour
+chaque mode de commande automatique. Les clés sans suffixe restent acceptées
+par `/config` pour modifier les trois modes à la fois.
 
 Les constantes matérielles, le protocole ERS, les temporisations de sécurité,
 le pas de temps (10 min), la quantification (0,1 °C), la calibration
@@ -112,11 +122,16 @@ de commande, 24 pas de retard) sont figés dans le code.
 
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
   `static/index.html` ; l'état capteurs/MPC, les formulaires auto, manuel et
-  configuration MPC ainsi que le monitoring 6 h sont remplis par `app.js`
-  depuis `/data` et `/history`.
-- `/auto?consigne=18.0&max_cmd=100` : active la régulation automatique.
+  configuration MPC, les deux graphiques 6 h et la section d'explications des
+  paramètres sont remplis par `app.js` depuis `/data` et `/history`.
+- `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active la régulation
+  automatique et choisit le mode de commande (ECO par défaut).
 - `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC).
-- `/config?<paramètres MPC>` : met à jour la configuration MPC.
+- `/config?<paramètres MPC>` : met à jour la configuration MPC, y compris les
+  paramètres thermiques par mode (`tau_heating_h_eco`, etc.).
+- Les boutons « Activer la régulation » et « Appliquer la configuration MPC »
+  affichent à leur droite l'état de la demande : `standby`, `en cours` ou
+  `appliqué`.
 - `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
   `Tchauffage` estimé).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
