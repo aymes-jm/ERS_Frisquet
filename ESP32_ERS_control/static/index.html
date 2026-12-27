@@ -12,6 +12,11 @@
 <h1>Frisquet-ERS-control</h1>
 <p class="clock">Heure UTC : <span id="utc">--</span></p>
 
+<div class="card summary-card">
+<div class="summary-item"><span class="summary-label">Consigne courante</span><span id="summary_setpoint" class="summary-value">--</span></div>
+<div class="summary-item"><span class="summary-label">Commande courante</span><span id="summary_cmd" class="summary-value">--</span></div>
+</div>
+
 <div class="card" id="auth_card">
 <div id="login_view">
 <h2>Accès administrateur</h2>
@@ -193,6 +198,40 @@
 <li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage (°C)</b> : température d'eau équivalente (u + 41) / 1,9 avec plancher Tint, ou Tint à 0 %.</li>
 <li><b>Sécurité</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
 </ul>
+<h3 class="explain-title">Modèle comportemental et de commande</h3>
+<div class="explain">
+<p><b>Modèle thermique continu.</b> Le comportement du local est représenté par deux états internes du premier ordre : <b>x_h</b> (état thermique chauffage/eau) et <b>x_o</b> (état thermique extérieur). Les équations continues sont :</p>
+<pre class="model-eq">dx_h/dt = (T_eau - x_h) / tau_chauffage
+dx_o/dt = (Text - x_o) / tau_extérieur
+Tint    = K_h * x_h + K_o * x_o</pre>
+<p>où <b>tau_chauffage</b>, <b>K_h</b> et <b>K_o</b> sont propres au mode de commande (ECO, CONFORT ou HORS GEL), et <b>tau_extérieur</b> est commun aux trois modes.</p>
+<p><b>Discrétisation à pas fixe.</b> Le pas de décision est dt = 10 min = 600 s. Les équations sont discrétisées exactement en supposant l'entrée constante sur chaque pas :</p>
+<pre class="model-eq">a_h = exp(-dt / (tau_chauffage * 3600))
+a_o = exp(-dt / (tau_extérieur * 3600))
+x_h[k+1] = a_h * x_h[k] + (1 - a_h) * T_eau[k]
+x_o[k+1] = a_o * x_o[k] + (1 - a_o) * Text[k]
+Tint[k]  = K_h * x_h[k] + K_o * x_o[k]</pre>
+<p><b>Observateur avec Text (modèle complet).</b> x_o est filtré vers la mesure extérieure et x_h est reconstruit à partir de Tint mesurée :</p>
+<pre class="model-eq">x_o_hat <- a_o * x_o_hat + (1 - a_o) * Text
+x_h_hat = (Tint - K_o * x_o_hat) / K_h</pre>
+<p>Pour la prédiction, Text est maintenue constante sur l'horizon et x_o évolue vers cette valeur. Les mesures Tint et Text sont quantifiées à 0,1 °C avant utilisation.</p>
+<p><b>Observateur sans Text (modèle réduit).</b> En cas de perte du capteur extérieur, x_h est suivi par le modèle de chauffage à partir de la dernière température d'eau appliquée et la perturbation extérieure est estimée puis maintenue constante sur l'horizon :</p>
+<pre class="model-eq">d_int = Tint - K_h * x_h_only
+x_h_only[k+1] = a_h * x_h_only[k] + (1 - a_h) * T_eau[k]
+Tint_pred     = K_h * x_h_only + d_int</pre>
+<p>Le retour de Text resynchronise x_h et x_o.</p>
+<p><b>Modèle de commande et d'actionneur.</b> La commande u est un pourcentage borné 0 ≤ u ≤ u_max ≤ 100. La conversion vers la température d'eau équivalente est statique :</p>
+<pre class="model-eq">si u = 0 %  : T_eau = Tint (chauffage coupé, rétroaction sur Tint)
+si u > 0 %  : T_eau = max((u + 41) / 1,9 ; Tint)</pre>
+<p>La même formule donne le Tchauffage surveillé : à 0 %, il vaut Tint ; à 100 %, la formule donne 74,2 °C avant application du plancher Tint. Un retard pur de d pas (delay_samples) peut être inséré par une ligne de retard : T_eau_utilisée[k] = T_eau_commandée[k-d]. Les Np sorties prédites portent sur les pas t+d … t+d+Np-1.</p>
+<p><b>Loi de commande MPC.</b> Le MPC optimise la séquence u_0 … u_{Nu-1}, maintenue constante à u_{Nu-1} au-delà de Nu, en minimisant :</p>
+<pre class="model-eq">J(u) = somme_{i=0}^{Np-1} w_pred[i] * (Tint_pred[i] - consigne)^2
+     + somme_{k=0}^{Nu-1} w_cmd[k] * ((u_k - u_{k-1})^2 + level_weight * u_k^2)
+
+w_pred[i] = pred_weight_gain * pred_weight_base^i / somme_j(pred_weight_base^j)
+w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</pre>
+<p>Avec les valeurs par défaut, w_pred est croissant avec l'horizon (base 1,35) et w_cmd décroissant (base 0,80). L'optimisation embarquée estime d'abord quelques séquences constantes, puis effectue une descente par coordonnées avec recherche par section dorée bornée [0, u_max], jusqu'à 3 balayages ; seule la première commande u_0 est appliquée, arrondie à l'entier %, bornée par max_cmd et 100 %, puis envoyée en ERS. Une commande logique est constituée de deux groupes espacés de 30 s, chaque groupe contenant trois trames espacées de 250 ms.</p>
+</div>
 </div>
 </div>
 <script src="/app.js"></script>

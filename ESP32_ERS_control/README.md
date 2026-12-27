@@ -145,9 +145,11 @@ Routes d'authentification :
   passe et invalide les autres sessions.
 
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
-  `static/index.html` ; l'état capteurs/MPC, les formulaires auto, manuel et
-  configuration MPC, les deux graphiques 6 h et la section d'explications des
-  paramètres sont remplis par `app.js` depuis `/data` et `/history`.
+  `static/index.html` ; bandeau en haut avec consigne courante (°C ou
+  `manuel`) et commande courante (% + Tchauffage), état capteurs/MPC,
+  formulaires auto, manuel et configuration MPC, deux graphiques 6 h et
+  description complète des paramètres, du modèle comportemental et de la loi
+  de commande MPC.
 - `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active la régulation
   automatique et choisit le mode de commande (ECO par défaut) — admin requis.
 - `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC) —
