@@ -80,6 +80,10 @@ function applyData(d){
     }
   }
   setText('summary_cmd',cmdText);
+  var circText='non actif';
+  if(d.circulator_on===true){circText='ON (chauffage autorisé)';}
+  else if(d.circulator_on===false){circText='OFF (commande 0 %)';}
+  setText('circulator_state',circText);
   setText('next_cmd',d.next_cmd);
   setText('auto_msg',d.auto_msg||'');
   setText('config_msg',d.config_msg||'');
@@ -88,8 +92,9 @@ function applyData(d){
   setSelect('mode',d.last_sent_mode,'manual');
   setInput('consigne',d.last_sent_setpoint,'manual');
   if(d.mpc_params){
-    var ck=['n_pred','n_ctrl','delay_samples','tau_outdoor_h','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight','tau_heating_h_eco','gain_heating_eco','gain_outdoor_eco','tau_heating_h_confort','gain_heating_confort','gain_outdoor_confort','tau_heating_h_hors_gel','gain_heating_hors_gel','gain_outdoor_hors_gel'];
+    var ck=['n_pred','n_ctrl','delay_samples','tau_outdoor_h','hyst_delta_c','hyst_min_on_min','hyst_min_off_min','hyst_min_cmd_pct','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight','tau_heating_h_eco','gain_heating_eco','gain_outdoor_eco','tau_heating_h_confort','gain_heating_confort','gain_outdoor_confort','tau_heating_h_hors_gel','gain_heating_hors_gel','gain_outdoor_hors_gel'];
     for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
+    if(d.mpc_params.hyst_enabled!==undefined){setSelect('cfg_hyst_enabled',d.mpc_params.hyst_enabled,'cfg');}
   }
 }
 function refreshData(){

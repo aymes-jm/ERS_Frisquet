@@ -129,6 +129,13 @@ auto_mode = 0            # mode de commande auto : 0=ECO, 3=CONFORT, 4=HORS GEL
 web_password = DEFAULT_WEB_PASSWORD
 sessions = {}
 session_seq = 0
+hyst_enabled = 1
+hyst_delta_c = 0.2
+hyst_min_on_min = 10
+hyst_min_off_min = 10
+hyst_min_cmd_pct = 10
+circulator_on = None
+circulator_last_switch_ms = None
 auto_setpoint_c = 18.0   # consigne température intérieure demandée (°C)
 max_cmd_pct = 100        # commande maximale paramétrable (%)
 manual_mode = 0          # 0=ECO, 3=CONFORT, 4=HORS GEL
@@ -161,6 +168,15 @@ MODE_MPC_FIELD_DEFS = (
     ("tau_heating_h", "Constante chauffage (h)", False, 2.0, 0.5, 12.0, 0.1),
     ("gain_heating", "Gain K_h", False, 0.35, 0.05, 0.95, 0.01),
     ("gain_outdoor", "Gain K_o", False, 0.65, 0.05, 0.95, 0.01),
+)
+
+# Paramètres du cyclage du circulateur (hystérésis en mode automatique).
+HYST_FIELD_DEFS = (
+    ("hyst_enabled", "Cyclage circulateur (1=actif, 0=inactif)", True, 1, 0, 1, 1),
+    ("hyst_delta_c", "Demi-bande delta_T (deg C)", False, 0.2, 0.1, 2.0, 0.1),
+    ("hyst_min_on_min", "Duree min de marche (min)", True, 10, 0, 120, 10),
+    ("hyst_min_off_min", "Duree min d'arret (min)", True, 10, 0, 120, 10),
+    ("hyst_min_cmd_pct", "Commande min active (%)", True, 10, 0, 50, 1),
 )
 
 
@@ -607,6 +623,22 @@ def _build_mpc(vals, mode_vals):
     return MPCController(**kwargs)
 
 
+def _get_hyst_params():
+    return {
+        "hyst_enabled": int(1 if hyst_enabled else 0),
+        "hyst_delta_c": float(hyst_delta_c),
+        "hyst_min_on_min": int(hyst_min_on_min),
+        "hyst_min_off_min": int(hyst_min_off_min),
+        "hyst_min_cmd_pct": int(hyst_min_cmd_pct),
+    }
+
+
+def _reset_circulator_state():
+    global circulator_on, circulator_last_switch_ms
+    circulator_on = None
+    circulator_last_switch_ms = None
+
+
 def save_config():
     modes_cfg = {}
     for m in AUTO_MODES:
@@ -633,6 +665,9 @@ def save_config():
         "mpc": _mpc_values_from_current(),
         "mpc_modes": modes_cfg,
     }
+    hyst = _get_hyst_params()
+    for k in hyst:
+        cfg[k] = hyst[k]
     try:
         with open(CONFIG_PATH, "w") as fh:
             fh.write(json.dumps(cfg))
@@ -644,6 +679,8 @@ def load_config():
     global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct, manual_mode
     global manual_setpoint, has_manual_command, mpc, mpc_mode_params
     global config_loaded, web_password
+    global hyst_enabled, hyst_delta_c, hyst_min_on_min
+    global hyst_min_off_min, hyst_min_cmd_pct
     cfg = {}
     try:
         with open(CONFIG_PATH, "r") as fh:
@@ -689,6 +726,27 @@ def load_config():
     except Exception:
         manual_setpoint = 0
     has_manual_command = bool(cfg.get("has_manual_command", False))
+
+    new_hyst = {}
+    for field in HYST_FIELD_DEFS:
+        name, label, is_int, default, lo, hi, step = field
+        raw = cfg.get(name, default)
+        try:
+            if is_int:
+                v = int(raw)
+            else:
+                v = float(raw)
+        except Exception:
+            v = default
+        v = _clamp(v, lo, hi)
+        if name == "hyst_enabled":
+            v = 1 if v else 0
+        new_hyst[name] = int(v) if is_int else float(v)
+    hyst_enabled = new_hyst["hyst_enabled"]
+    hyst_delta_c = new_hyst["hyst_delta_c"]
+    hyst_min_on_min = new_hyst["hyst_min_on_min"]
+    hyst_min_off_min = new_hyst["hyst_min_off_min"]
+    hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
 
     vals = _mpc_defaults()
     raw_mpc = cfg.get("mpc")
@@ -749,6 +807,7 @@ def load_config():
         new_modes[m] = mv
     mpc_mode_params = new_modes
     mpc = _build_mpc(vals, mpc_mode_params[auto_mode])
+    _reset_circulator_state()
     config_loaded = True
 
 
@@ -845,6 +904,14 @@ def _mpc_params_json():
                 except Exception:
                     pass
             parts.append('"%s_%s":%s' % (name, suffix, str(float(val))))
+    hyst = _get_hyst_params()
+    for field in HYST_FIELD_DEFS:
+        name = field[0]
+        val = hyst[name]
+        if field[2]:
+            parts.append('"%s":%d' % (name, int(val)))
+        else:
+            parts.append('"%s":%s' % (name, str(float(val))))
     return "{" + ",".join(parts) + "}"
 
 
@@ -873,6 +940,12 @@ def build_data_json(is_admin=False):
     indoor_s = "true" if indoor_ok else "false"
     outdoor_s = "true" if outdoor_ok else "false"
     admin_s = "true" if is_admin else "false"
+    if (not hyst_enabled) or circulator_on is None:
+        circulator_s = "null"
+    elif circulator_on:
+        circulator_s = "true"
+    else:
+        circulator_s = "false"
     mpc_params_s = _mpc_params_json()
     return (
         '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
@@ -885,7 +958,7 @@ def build_data_json(is_admin=False):
         '"manual_mode":%d,"manual_setpoint":%d,'
         '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
         '"indoor_ok":%s,"outdoor_ok":%s,'
-        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"next_cmd":%s,'
+        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
         '"mpc_params":%s,'
         '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s}'
@@ -907,7 +980,7 @@ def build_data_json(is_admin=False):
            int(manual_mode), int(manual_setpoint),
            _json_str(mpc_status), _json_str(_model_text(model)),
            mpc_last_s, indoor_s, outdoor_s,
-           active_cmd_s, active_tw_s, active_tw_theory_s,
+           active_cmd_s, active_tw_s, active_tw_theory_s, circulator_s,
            _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
            mpc_params_s,
@@ -1150,10 +1223,13 @@ def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
 
 def apply_mpc_config(query):
     global mpc, mpc_mode_params, config_msg, next_periodic_ms
+    global hyst_enabled, hyst_delta_c, hyst_min_on_min
+    global hyst_min_off_min, hyst_min_cmd_pct
     params = parse_query(query)
     current = _mpc_values_from_current()
     new_vals = dict(current)
     new_modes = _copy_mode_params()
+    new_hyst = _get_hyst_params()
     changed = False
     for field in MPC_FIELD_DEFS:
         name, label, is_int, default, lo, hi, step = field
@@ -1216,6 +1292,35 @@ def apply_mpc_config(query):
             new_modes[m][name] = float(value)
             changed = True
 
+    for field in HYST_FIELD_DEFS:
+        name, label, is_int, default, lo, hi, step = field
+        if name not in params:
+            continue
+        raw = params[name]
+        if is_int:
+            value = parse_int(raw)
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % name
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    name, lo, hi)
+                return False
+            if name == "hyst_enabled":
+                value = 1 if value else 0
+            new_hyst[name] = int(value)
+        else:
+            value = parse_float(raw)
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % name
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    name, lo, hi)
+                return False
+            new_hyst[name] = float(value)
+        changed = True
+
     if not changed:
         config_msg = "Erreur config : aucun paramètre fourni"
         return False
@@ -1229,6 +1334,12 @@ def apply_mpc_config(query):
         return False
     mpc = new_mpc
     mpc_mode_params = new_modes
+    hyst_enabled = new_hyst["hyst_enabled"]
+    hyst_delta_c = new_hyst["hyst_delta_c"]
+    hyst_min_on_min = new_hyst["hyst_min_on_min"]
+    hyst_min_off_min = new_hyst["hyst_min_off_min"]
+    hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
+    _reset_circulator_state()
     reset_mpc_runtime()
     config_msg = "Configuration MPC appliquée"
     save_config()
@@ -1302,6 +1413,7 @@ def apply_auto_config(query):
     pending_group1 = None
     pending_group2 = None
     next_periodic_ms = time.ticks_ms()
+    _reset_circulator_state()
     reset_mpc_runtime()
     auto_msg = "Régulation activée : mode %s, consigne %.1f °C, commande max %d %%" % (
         MODE_NAMES[auto_mode], auto_setpoint_c, max_cmd_pct)
@@ -1811,7 +1923,7 @@ def main():
     global last_manual_setpoint, next_auto_ms, next_periodic_ms
     global mqtt_event_pending, active_cmd_pct, active_cmd_mode
     global mpc_status, last_auto_pct, last_auto_model, failsafe_active
-    global boot_ms
+    global boot_ms, circulator_on, circulator_last_switch_ms
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -1833,6 +1945,7 @@ def main():
         load_config()
     boot_ms = time.ticks_ms()
     reset_mpc_runtime()
+    _reset_circulator_state()
 
     next_periodic_ms = None
     next_auto_ms = None
@@ -1932,10 +2045,12 @@ def main():
                 pending_group2 = None
                 pending_group1 = (4, 0, "failsafe")
                 next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
+                _reset_circulator_state()
                 mpc_status = "Capteur intérieur perdu : HORS GEL 0 %"
                 print("CTRL INDOOR LOST -> HORS GEL 0%")
             elif ok_in and failsafe_active:
                 failsafe_active = False
+                _reset_circulator_state()
                 reset_mpc_runtime()
                 mpc_status = "Capteur intérieur revenu : reprise MPC"
                 next_periodic_ms = now_ctrl
@@ -1949,6 +2064,7 @@ def main():
                 if not ok_in:
                     if lost_in:
                         failsafe_active = True
+                        _reset_circulator_state()
                         pending_group1 = (4, 0, "failsafe")
                         next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
                         mpc_status = "Capteur intérieur perdu : HORS GEL 0 %"
@@ -1960,32 +2076,107 @@ def main():
                     u_prev = active_cmd_pct
                     if u_prev is None:
                         u_prev = last_sent_setpoint
-                    try:
-                        u_raw, model = mpc.compute(
-                            last_temp, text_arg, auto_setpoint_c, max_cmd_pct,
-                            u_prev)
-                        u_int = int(round(u_raw))
-                        if u_int < 0:
-                            u_int = 0
-                        max_i = int(max_cmd_pct)
-                        if u_int > max_i:
-                            u_int = max_i
-                        if u_int > 100:
-                            u_int = 100
-                        last_auto_pct = u_int
-                        last_auto_model = model
-                        if model == "reduced":
-                            mpc_status = "MPC Tint seul : %.1f -> %d %%" % (
-                                float(last_temp), u_int)
+                    target_sp = float(auto_setpoint_c)
+                    command_forced_zero = False
+                    if hyst_enabled:
+                        delta = float(hyst_delta_c)
+                        upper = float(auto_setpoint_c) + delta
+                        lower = float(auto_setpoint_c) - delta
+                        if circulator_on is None:
+                            if float(last_temp) <= lower:
+                                circulator_on = True
+                            else:
+                                circulator_on = False
+                            circulator_last_switch_ms = now_ctrl
+                        elapsed_ms = 0
+                        if circulator_last_switch_ms is not None:
+                            elapsed_ms = time.ticks_diff(
+                                now_ctrl, circulator_last_switch_ms)
+                        if circulator_on:
+                            if (float(last_temp) >= upper and
+                                    elapsed_ms >= int(hyst_min_on_min) * 60000):
+                                circulator_on = False
+                                circulator_last_switch_ms = now_ctrl
                         else:
-                            mpc_status = "MPC complet : %.1f -> %d %%" % (
-                                float(last_temp), u_int)
-                        pending_group1 = (auto_mode, u_int, "mpc")
-                    except Exception as e:
-                        mpc_status = "Erreur MPC : %s" % e
-                        print("MPC ERR", repr(e))
-                        pending_group1 = (4, 0, "failsafe")
-                        failsafe_active = True
+                            if (float(last_temp) <= lower and
+                                    elapsed_ms >= int(hyst_min_off_min) * 60000):
+                                circulator_on = True
+                                circulator_last_switch_ms = now_ctrl
+                                reset_mpc_runtime()
+                        if not circulator_on:
+                            command_forced_zero = True
+                            last_auto_pct = 0
+                            mpc_status = (
+                                "Cyclage : circulateur ARRET (Tint %.1f, "
+                                "plage %.1f..%.1f C)" % (
+                                    float(last_temp), lower, upper))
+                            pending_group1 = (auto_mode, 0, "mpc")
+                        else:
+                            target_sp = upper
+                    if not command_forced_zero:
+                        try:
+                            u_raw, model = mpc.compute(
+                                last_temp, text_arg, target_sp, max_cmd_pct,
+                                u_prev)
+                            u_int = int(round(u_raw))
+                            if u_int < 0:
+                                u_int = 0
+                            max_i = int(max_cmd_pct)
+                            if u_int > max_i:
+                                u_int = max_i
+                            if u_int > 100:
+                                u_int = 100
+                            if (hyst_enabled and circulator_on and u_int > 0 and
+                                    int(hyst_min_cmd_pct) > 0 and
+                                    u_int < int(hyst_min_cmd_pct)):
+                                u_int = int(hyst_min_cmd_pct)
+                                if u_int > max_i:
+                                    u_int = max_i
+                                if u_int > 100:
+                                    u_int = 100
+                            if hyst_enabled and circulator_on and u_int <= 0:
+                                elapsed_on = 0
+                                if circulator_last_switch_ms is not None:
+                                    elapsed_on = time.ticks_diff(
+                                        now_ctrl, circulator_last_switch_ms)
+                                if elapsed_on < int(hyst_min_on_min) * 60000:
+                                    hold = int(hyst_min_cmd_pct)
+                                    if (active_cmd_pct is not None and
+                                            int(active_cmd_pct) > hold):
+                                        hold = int(active_cmd_pct)
+                                    if hold < 1:
+                                        hold = 1
+                                    u_int = hold
+                                    if u_int > max_i:
+                                        u_int = max_i
+                                    if u_int > 100:
+                                        u_int = 100
+                            last_auto_pct = u_int
+                            last_auto_model = model
+                            if model == "reduced":
+                                if hyst_enabled:
+                                    mpc_status = (
+                                        "MPC Tint seul (cible %.1f C) : "
+                                        "%.1f -> %d %%" % (
+                                            target_sp, float(last_temp), u_int))
+                                else:
+                                    mpc_status = "MPC Tint seul : %.1f -> %d %%" % (
+                                        float(last_temp), u_int)
+                            else:
+                                if hyst_enabled:
+                                    mpc_status = (
+                                        "MPC complet (cible %.1f C) : "
+                                        "%.1f -> %d %%" % (
+                                            target_sp, float(last_temp), u_int))
+                                else:
+                                    mpc_status = "MPC complet : %.1f -> %d %%" % (
+                                        float(last_temp), u_int)
+                            pending_group1 = (auto_mode, u_int, "mpc")
+                        except Exception as e:
+                            mpc_status = "Erreur MPC : %s" % e
+                            print("MPC ERR", repr(e))
+                            pending_group1 = (4, 0, "failsafe")
+                            failsafe_active = True
                     next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
         else:
             # Mode manuel : auto-répétition de la dernière commande manuelle

@@ -53,6 +53,7 @@
 <p class="line">Mode : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
 <p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
 <p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
+<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span></p>
 <h2 style="margin-top:14px">Consigne automatique</h2>
 <form id="form-auto" method="get" action="/auto" class="admin-only" hidden>
 <label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
@@ -102,6 +103,16 @@
 <h3>Modèle extérieur (commun)</h3>
 <div class="cfg-row">
 <label>Constante extérieur (h) : <input id="cfg_tau_outdoor_h" name="tau_outdoor_h" type="number" min="4.0" max="72.0" step="0.5" value="18.0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Cyclage du circulateur (hystérésis)</h3>
+<div class="cfg-row">
+<label>Cyclage activé : <select id="cfg_hyst_enabled" name="hyst_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Demi-bande ΔT (°C) : <input id="cfg_hyst_delta_c" name="hyst_delta_c" type="number" min="0.1" max="2.0" step="0.1" value="0.2"></label>
+<label>Durée min marche (min) : <input id="cfg_hyst_min_on_min" name="hyst_min_on_min" type="number" min="0" max="120" step="10" value="10"></label>
+<label>Durée min arrêt (min) : <input id="cfg_hyst_min_off_min" name="hyst_min_off_min" type="number" min="0" max="120" step="10" value="10"></label>
+<label>Commande min active (%) : <input id="cfg_hyst_min_cmd_pct" name="hyst_min_cmd_pct" type="number" min="0" max="50" step="1" value="10"></label>
 </div>
 </div>
 <div class="cfg-group">
@@ -175,6 +186,14 @@
 <li><b>Commande manuelle</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Elle désactive le MPC, est envoyée immédiatement puis répétée toutes les 10 min ; « Activer la régulation » réactive le MPC.</li>
 <li><b>États standby / en cours / appliqué</b> : à droite des boutons, indiquent l'état de la demande (prêt, traitement en cours, paramètres appliqués).</li>
 </ul>
+<h3 class="explain-title">Cyclage du circulateur (hystérésis en mode automatique)</h3>
+<ul class="explain">
+<li><b>Cyclage activé</b> : active la stratégie ON/OFF du circulateur. En état ON, le MPC vise la consigne augmentée de ΔT ; en état OFF, la commande est forcée à 0 % et le circulateur est arrêté.</li>
+<li><b>Demi-bande ΔT (°C)</b> : demi-largeur de l'hystérésis (bande totale = 2ΔT). La régulation coupe à <i>consigne + ΔT</i> et redémarre à <i>consigne − ΔT</i>. Valeur par défaut 0,2 °C ; recommandation : 0,2 à 0,5 °C (0,1 °C est le pas de quantification de Tint).</li>
+<li><b>Durée min de marche (min)</b> : temps minimal avant un nouvel arrêt du circulateur, pour éviter le court-cyclage. Valeur par défaut 10 min ; recommandation : 10 à 30 min.</li>
+<li><b>Durée min d'arrêt (min)</b> : temps minimal avant un redémarrage du circulateur. Valeur par défaut 10 min ; recommandation : 10 à 30 min.</li>
+<li><b>Commande min active (%)</b> : lorsqu'un chauffage est requis, la commande positive est portée à au moins cette valeur pour éviter une commande résiduelle inefficace. Valeur par défaut 10 % ; recommandation : 10 à 15 % ; mettre 0 pour désactiver ce seuil.</li>
+</ul>
 <h3 class="explain-title">Horizons et modèle thermique</h3>
 <ul class="explain">
 <li><b>Horizon prédiction Np (pas)</b> : nombre de pas de 10 min sur lesquels le MPC prédit Tint (1 à 48).</li>
@@ -232,6 +251,7 @@ si u > 0 %  : T_eau = max((u + 41) / 1,9 ; Tint)</pre>
 w_pred[i] = pred_weight_gain * pred_weight_base^i / somme_j(pred_weight_base^j)
 w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</pre>
 <p>Avec les valeurs par défaut, w_pred est croissant avec l'horizon (base 1,35) et w_cmd décroissant (base 0,80). L'optimisation embarquée estime d'abord quelques séquences constantes, puis effectue une descente par coordonnées avec recherche par section dorée bornée [0, u_max], jusqu'à 3 balayages ; seule la première commande u_0 est appliquée, arrondie à l'entier %, bornée par max_cmd et 100 %, puis envoyée en ERS. Une commande logique est constituée de deux groupes espacés de 30 s, chaque groupe contenant trois trames espacées de 250 ms.</p>
+<p><b>Cyclage du circulateur.</b> Lorsque l'hystérésis est activée, la régulation alterne deux états : ON (le MPC calcule une commande vers la cible consigne + ΔT) et OFF (commande 0 %). On passe ON → OFF lorsque Tint ≥ consigne + ΔT ; on repasse OFF → ON lorsque Tint ≤ consigne − ΔT. Les durées minimales de marche et d'arrêt empêchent les cycles trop courts, et la commande minimale active évite les commandes positives trop faibles. Au redémarrage ON, l'observateur MPC est réinitialisé.</p>
 </div>
 </div>
 </div>

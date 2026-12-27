@@ -64,6 +64,34 @@ poids normalisés de prédiction (`pred_weight_base`, `pred_weight_gain`), de
 commande (`cmd_weight_base`, `cmd_weight_gain`) et de niveau (`level_weight`),
 avec `N_p`, `N_u`, retard `d = delay_samples` et contrainte `1 <= N_u <= N_p`.
 
+### Cyclage du circulateur (hystérésis)
+
+En mode automatique, la stratégie de cyclage du circulateur est activée par
+défaut (`hyst_enabled = 1`) :
+
+- état **ON** : le MPC vise la consigne modifiée `consigne + ΔT` ; la commande
+  positive est portée au minimum à `hyst_min_cmd_pct` ;
+- passage **ON → OFF** lorsque `Tint >= consigne + ΔT` (et durée minimale de
+  marche respectée) ; la commande est alors forcée à `0 %` ;
+- état **OFF** : commande `0 %` ; passage **OFF → ON** lorsque
+  `Tint <= consigne - ΔT` (et durée minimale d'arrêt respectée), avec
+  réinitialisation de l'observateur MPC.
+
+L'état du circulateur (`circulator_on`) et les paramètres sont exposés dans
+`/data` et configurables dans `/config` :
+
+| Paramètre | Défaut | Bornes | Rôle |
+|---|---:|---|---|
+| `hyst_enabled` | 1 | 0–1 | Active/désactive le cyclage |
+| `hyst_delta_c` | 0,2 | 0,1–2,0 | Demi-bande ΔT (°C), bande totale 2ΔT |
+| `hyst_min_on_min` | 10 | 0–120 (pas 10) | Durée minimale de marche (min) |
+| `hyst_min_off_min` | 10 | 0–120 (pas 10) | Durée minimale d'arrêt (min) |
+| `hyst_min_cmd_pct` | 10 | 0–50 | Commande minimale active (%) ; 0 désactive le seuil |
+
+Recommandations : ΔT entre 0,2 et 0,5 °C (le pas de quantification de Tint est
+0,1 °C), durées minimales de 10 à 30 min pour éviter le court-cyclage, commande
+minimale active de 10 à 15 %.
+
 ### Pertes de capteurs
 
 - **Perte `Text`** (aucune mesure extérieure valide depuis `OUTDOOR_STALE_MS`
@@ -155,7 +183,8 @@ Routes d'authentification :
 - `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC) —
   admin requis.
 - `/config?<paramètres MPC>` : met à jour la configuration MPC, y compris les
-  paramètres thermiques par mode (`tau_heating_h_eco`, etc.) — admin requis.
+  paramètres thermiques par mode (`tau_heating_h_eco`, etc.) et ceux du
+  cyclage du circulateur (`hyst_enabled`, `hyst_delta_c`, etc.) — admin requis.
 - Les boutons « Activer la régulation » et « Appliquer la configuration MPC »
   affichent à leur droite l'état de la demande : `standby`, `en cours` ou
   `appliqué` (retour automatique à `standby` après 5 s).
