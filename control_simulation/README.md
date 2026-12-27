@@ -132,19 +132,29 @@ gauche en °C) et la commande en % (axe droit), avec la consigne
 
 ## Exécution
 
+Les dépendances Python sont installées dans l'environnement virtuel `.venv`
+du projet (`numpy`, `scipy`, `matplotlib` — voir `requirements.txt`). Pour
+recréer l'environnement :
+
 ```bash
-python3 control_simulation/mpc_simulation.py
-# ou pour afficher les fenêtres matplotlib :
-python3 control_simulation/mpc_simulation.py --show
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
 
-Le script nécessite `numpy`, `scipy` et `matplotlib` (disponibles dans
-l'environnement Python système). Il écrit les CSV et PNG dans
-`control_simulation/results/`. Options utiles :
+Puis lancer la simulation :
 
 ```bash
-python3 control_simulation/mpc_simulation.py --duration1 12 --duration2 12
-python3 control_simulation/mpc_simulation.py --outdir /tmp/mpc_results
+.venv/bin/python control_simulation/mpc_simulation.py
+# ou pour afficher les fenêtres matplotlib :
+.venv/bin/python control_simulation/mpc_simulation.py --show
+```
+
+Le script écrit les CSV et PNG dans `control_simulation/results/`. Options
+utiles :
+
+```bash
+.venv/bin/python control_simulation/mpc_simulation.py --duration1 12 --duration2 12
+.venv/bin/python control_simulation/mpc_simulation.py --outdir /tmp/mpc_results
 ```
 
 Les paramètres du modèle et de la commande (constantes de temps, gains,
@@ -172,5 +182,5 @@ Les erreurs de saisie sont signalées dans la zone de statut sous le bouton
 sans écraser les courbes précédentes.
 
 ```bash
-python3 control_simulation/gui.py
+.venv/bin/python control_simulation/gui.py
 ```

@@ -20,8 +20,8 @@ try:
     from matplotlib.figure import Figure
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
-        "matplotlib est requis pour la GUI (utiliser l'environnement Python "
-        "système, ex. : python3 control_simulation/gui.py)\n"
+        "matplotlib est requis pour la GUI (utiliser l'environnement virtuel, "
+        "ex. : .venv/bin/python control_simulation/gui.py)\n"
         f"Détail : {exc}"
     )
 
