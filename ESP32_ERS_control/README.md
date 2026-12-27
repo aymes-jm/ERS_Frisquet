@@ -130,8 +130,10 @@ La page fonctionne selon deux profils :
   d'activer la régulation, d'envoyer une commande manuelle et de changer le
   mot de passe.
 
-Le mot de passe initial est `pwd`. En mode admin, un champ sécurisé permet de
-le modifier ; il est persisté dans `/config.json` (`web_password`). Les routes
+Le mot de passe initial est `pwd`. En mode admin, un champ sécurisé et son
+bouton permettent de le modifier (persisté dans `/config.json`, clé
+`web_password`) ; un bouton « Repasser en mode Standard » ferme la session
+admin. Les routes
 `/auto`, `/cmd`, `/manual`, `/config` et `/password` exigent une session
 administrateur (cookie de session `HttpOnly`, valable 12 h, sessions en RAM
 perdues au redémarrage). Le mot de passe n'est jamais renvoyé dans `/data`.

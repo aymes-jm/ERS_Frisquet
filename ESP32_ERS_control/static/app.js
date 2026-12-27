@@ -7,8 +7,8 @@ function updateAuthUI(){
   var admin=!!isAdmin;
   var els=document.querySelectorAll('.admin-only');
   for(var i=0;i<els.length;i++){els[i].hidden=!admin;}
-  var lv=document.getElementById('login_view');if(lv){lv.style.display=admin?'none':'block';}
-  var av=document.getElementById('admin_view');if(av){av.style.display=admin?'block':'none';}
+  var lv=document.getElementById('login_view');if(lv){lv.hidden=admin;}
+  var av=document.getElementById('admin_view');if(av){av.hidden=!admin;}
 }
 function setApplyState(kind,state){
   applyState[kind]=state;
