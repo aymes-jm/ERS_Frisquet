@@ -150,3 +150,27 @@ python3 control_simulation/mpc_simulation.py --outdir /tmp/mpc_results
 Les paramètres du modèle et de la commande (constantes de temps, gains,
 horizons, poids) sont regroupés dans la dataclass `Params` en tête de
 `mpc_simulation.py`.
+
+
+## Interface graphique Tkinter
+
+`control_simulation/gui.py` présente les deux simulations **empilées** à
+gauche (courbes `Tint`, `Text`, `Tchauffage` et commande en %) et, à droite,
+tous les paramètres de simulation modifiables :
+
+- modèle thermique (`tau_heating_h`, `tau_outdoor_h`, gains, quantification) ;
+- échantillonnage et horizons (`dt_s`, `n_pred`, `n_ctrl`) ;
+- actionneur et bornes (`water_offset_c`, `water_gain`, `u_min`, `u_max`) ;
+- pondérations MPC (`pred_weight_base`, `cmd_weight_base`, `move_weight`,
+  `level_weight`) ;
+- paramètres initiaux, pentes extérieures, consignes et durées des deux
+  simulations.
+
+Les champs ne déclenchent aucun recalcul automatique : les courbes sont
+mises à jour uniquement à l'appui du bouton **« Recalculer les réponses »**.
+Les erreurs de saisie sont signalées dans la zone de statut sous le bouton
+sans écraser les courbes précédentes.
+
+```bash
+python3 control_simulation/gui.py
+```
