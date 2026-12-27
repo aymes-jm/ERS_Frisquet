@@ -33,7 +33,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 
 import numpy as np
-from scipy.optimize import lsq_linear
+from scipy.optimize import lsq_linear, minimize
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +48,7 @@ class Params:
     tau_outdoor_h: float = 18.0      # alignement sur la température extérieure
     gain_heating: float = 0.35       # poids de la voie chauffage
     gain_outdoor: float = 0.65       # poids de la voie extérieure
+    quantization_c: float = 0.1      # quantification des mesures Tint / Text
 
     # Échantillonnage et horizons
     dt_s: float = 600.0              # 10 minutes
@@ -94,6 +95,26 @@ class Params:
     def water_to_pct(self, t_water_c):
         return np.asarray(t_water_c, dtype=float) * self.water_gain - self.water_offset_c
 
+    def effective_water_temp(self, u_pct: float, tint_c: float) -> float:
+        """Température d'eau réelle pour une commande u et une Tint donnée.
+
+        À 0 %, la chaudière est arrêtée : l'eau se met à la température
+        intérieure (elle ne descend pas plus bas, réchauffée par l'air).
+        Au-delà, on applique la calibration (%) -> (°C), avec le même plancher
+        physique T_eau >= T_int.
+        """
+        if u_pct <= 1e-9:
+            t_water = float(tint_c)
+        else:
+            t_water = (float(u_pct) + self.water_offset_c) / self.water_gain
+        return max(t_water, float(tint_c))
+
+    def quantize_temp(self, value_c):
+        q = self.quantization_c
+        if q <= 0:
+            return np.asarray(value_c, dtype=float)
+        return np.round(np.asarray(value_c, dtype=float) / q) * q
+
 
 # ---------------------------------------------------------------------------
 # Modèle du local (discrétisé exactement, entrées maintenues sur chaque pas)
@@ -117,7 +138,8 @@ class Plant:
     def step(self, u_pct: float, text_c: float) -> tuple[float, float, float]:
         """Applique u pendant un pas d'échantillonnage et met à jour l'état."""
         p = self.p
-        self.twater = float(p.pct_to_water(u_pct))
+        tint_before = self.output()
+        self.twater = float(p.effective_water_temp(u_pct, tint_before))
         self.text = float(text_c)
         ah, ao = p.a_heating, p.a_outdoor
         self.xh = ah * self.xh + (1.0 - ah) * self.twater
@@ -147,57 +169,41 @@ class MPCController:
         # Poids de commande : exponentiels décroissants sur l'horizon de commande.
         self.w_cmd = p.cmd_weight_base ** np.arange(n_ctrl)
 
-        # Matrice de réponse : xh_pred = A_pow * xh0 + M_h @ Twater_seq
+        # Modèle affine utilisé pour initialiser l'optimisation non linéaire
+        # (prise en compte de la saturation/du plancher T_eau >= T_int).
         self.A_pow_h = ah ** np.arange(1, n_pred + 1)
         self.M_h = np.zeros((n_pred, n_pred))
         for i in range(n_pred):
             for k in range(i + 1):
                 self.M_h[i, k] = (ah ** (i - k)) * (1.0 - ah)
-
-        # Matrice de sélection : u appliqué au pas k = u[min(k, n_ctrl-1)]
         self.S_u = np.zeros((n_pred, n_ctrl))
         for k in range(n_pred):
             self.S_u[k, min(k, n_ctrl - 1)] = 1.0
-
-        # Prédiction Tint = P @ u + q, avec u en %
         self.P = p.gain_heating * (self.M_h @ self.S_u) / p.water_gain
         self.tw_base = p.water_offset_c / p.water_gain
+        self._bounds = [(p.u_min, p.u_max)] * n_ctrl
 
-    def _predict_affine(self, xh0: float, xo0: float, text_seq: np.ndarray):
+    def _predict_outdoor(self, xo0: float, text_seq: np.ndarray) -> np.ndarray:
         p = self.p
         ao = p.a_outdoor
-        n_pred = p.n_pred
-
-        # Composante extérieure (connue par la prévision)
-        xo_pred = np.zeros(n_pred)
+        xo_pred = np.zeros(p.n_pred)
         m = 1.0 - ao
-        for i in range(n_pred):
+        for i in range(p.n_pred):
             xo_pred[i] = (ao ** (i + 1)) * xo0 + m * sum(
                 (ao ** (i - k)) * float(text_seq[k]) for k in range(i + 1)
             )
+        return xo_pred
 
-        # Composante chauffage (partie affine constante + P @ u)
+    def _affine_initial(self, xh0, xo0, xo_pred, text_seq, tint_ref, u_prev):
+        p = self.p
+        n_pred, n_ctrl = p.n_pred, p.n_ctrl
         xh_base = self.A_pow_h * xh0 + self.M_h @ np.full(n_pred, self.tw_base)
         q = p.gain_heating * xh_base + p.gain_outdoor * xo_pred
-        return self.P, q
-
-    def compute(self, state: tuple[float, float], text_forecast: np.ndarray,
-                tint_ref: float, u_prev: float) -> np.ndarray:
-        """Retourne la séquence de commande optimale u[0..n_ctrl-1] en %."""
-        p = self.p
-        xh0, xo0 = state
-        P, q = self._predict_affine(xh0, xo0, np.asarray(text_forecast, dtype=float))
-
-        n_pred, n_ctrl = p.n_pred, p.n_ctrl
         rows = []
         rhs = []
-
-        # Terme de poursuite : sqrt(w_i) * (Tint_pred_i - Tref)
         sw = np.sqrt(self.w_pred)[:, None]
-        rows.append(sw * P)
+        rows.append(sw * self.P)
         rhs.append(-sw[:, 0] * (q - tint_ref))
-
-        # Variations Δu_j = u_j - u_{j-1}, u_{-1} = u_prev
         lam_move = p.move_weight * self.w_cmd
         A_move = np.zeros((n_ctrl, n_ctrl))
         b_move = np.zeros(n_ctrl)
@@ -207,20 +213,63 @@ class MPCController:
                 A_move[j, j - 1] = -1.0
             else:
                 b_move[j] = u_prev
-        sm = np.sqrt(lam_move)[:, None]
-        rows.append(sm * A_move)
-        rhs.append(sm[:, 0] * b_move)
-
-        # Niveau de commande u_j (économie d'énergie)
+        rows.append(np.sqrt(lam_move)[:, None] * A_move)
+        rhs.append(np.sqrt(lam_move) * b_move)
         lam_level = p.level_weight * self.w_cmd
         rows.append(np.diag(np.sqrt(lam_level)))
         rhs.append(np.zeros(n_ctrl))
-
         A = np.vstack(rows)
         b = np.concatenate(rhs)
         sol = lsq_linear(A, b, bounds=(p.u_min, p.u_max), method="trf",
                          tol=1e-10, max_iter=500)
         return np.clip(sol.x, p.u_min, p.u_max)
+
+    def _rollout(self, xh0, xo0, text_seq, u_seq):
+        p = self.p
+        ah, ao = p.a_heating, p.a_outdoor
+        n_pred, n_ctrl = p.n_pred, p.n_ctrl
+        pred = np.empty(n_pred)
+        xh, xo = float(xh0), float(xo0)
+        for i in range(n_pred):
+            uk = float(u_seq[min(i, n_ctrl - 1)])
+            tint_now = p.gain_heating * xh + p.gain_outdoor * xo
+            tw = p.effective_water_temp(uk, tint_now)
+            xh = ah * xh + (1.0 - ah) * tw
+            xo = ao * xo + (1.0 - ao) * float(text_seq[i])
+            pred[i] = p.gain_heating * xh + p.gain_outdoor * xo
+        return pred
+
+    def _cost(self, u_seq, xh0, xo0, text_seq, tint_ref, u_prev):
+        p = self.p
+        pred = self._rollout(xh0, xo0, text_seq, u_seq)
+        err = pred - tint_ref
+        j = float(np.sum(self.w_pred * err * err))
+        du = np.empty(p.n_ctrl)
+        du[0] = u_seq[0] - u_prev
+        if p.n_ctrl > 1:
+            du[1:] = np.diff(u_seq)
+        j += float(np.sum(p.move_weight * self.w_cmd * du * du))
+        j += float(np.sum(p.level_weight * self.w_cmd * u_seq * u_seq))
+        return j
+
+    def compute(self, state: tuple[float, float], text_forecast: np.ndarray,
+                tint_ref: float, u_prev: float) -> np.ndarray:
+        """Retourne la séquence de commande optimale u[0..n_ctrl-1] en %."""
+        p = self.p
+        xh0, xo0 = state
+        text_seq = np.asarray(text_forecast, dtype=float)
+        xo_pred = self._predict_outdoor(xo0, text_seq)
+        x0 = self._affine_initial(xh0, xo0, xo_pred, text_seq, tint_ref, u_prev)
+        # Raffinement avec le modèle réel (plancher T_eau >= T_int et arrêt à 0 %).
+        opt = minimize(
+            self._cost, x0,
+            args=(xh0, xo0, text_seq, tint_ref, u_prev),
+            method="SLSQP",
+            bounds=self._bounds,
+            options={"maxiter": 80, "ftol": 1e-9},
+        )
+        u = opt.x if np.all(np.isfinite(opt.x)) else x0
+        return np.clip(u, p.u_min, p.u_max)
 
 
 # ---------------------------------------------------------------------------
@@ -237,45 +286,57 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
     ctrl = MPCController(p)
 
     times_s = np.arange(n_steps + 1) * p.dt_s
-    text_vals = np.array([outdoor_fn(t / 3600.0) for t in times_s])
+    text_true = np.array([outdoor_fn(t / 3600.0) for t in times_s])
+    text_meas = p.quantize_temp(text_true)
 
-    tint = np.zeros(n_steps + 1)
-    twater = np.zeros(n_steps + 1)
+    tint_true = np.zeros(n_steps + 1)
+    tint_meas = np.zeros(n_steps + 1)
+    twater_eff_intervals = np.zeros(n_steps)
     u_intervals = np.zeros(n_steps)
-    text = text_vals.copy()
 
-    tint[0] = plant.tint
-    twater[0] = plant.twater
+    tint_true[0] = plant.tint
+    tint_meas[0] = float(p.quantize_temp(plant.tint))
+
+    # Estimation d'état par le contrôleur à partir des seules mesures
+    # quantifiées à 0,1 °C : xo est filtré avec Text mesuré, xh est déduit de
+    # la mesure de Tint et de la relation Tint = Kh*xh + Ko*xo.
+    xo_hat = float(tint_meas[0])
+    xh_hat = (float(tint_meas[0]) - p.gain_outdoor * xo_hat) / p.gain_heating
+
     # Avant la première décision, pas de commande précédente (0 %).
     u_prev = 0.0
 
     for k in range(n_steps):
-        # Prévision parfaite de Text sur l'horizon de prédiction.
-        fc = np.array([
+        # Prévision de Text sur l'horizon, elle aussi quantifiée à 0,1 °C.
+        fc = p.quantize_temp(np.array([
             outdoor_fn((times_s[k] + j * p.dt_s) / 3600.0)
             for j in range(p.n_pred)
-        ])
+        ]))
         u_seq = ctrl.compute(
-            state=(plant.xh, plant.xo),
+            state=(xh_hat, xo_hat),
             text_forecast=fc,
             tint_ref=tint_ref,
             u_prev=u_prev,
         )
         u0 = float(u_seq[0])
         u_intervals[k] = u0
-        # Le modèle reçoit Text du début de l'intervalle [k, k+1].
-        tint_new, twater_new, _ = plant.step(u0, text_vals[k])
-        tint[k + 1] = tint_new
-        twater[k + 1] = twater_new
+        # Le modèle reçoit Text vrai du début de l'intervalle [k, k+1].
+        tint_new, twater_new, _ = plant.step(u0, text_true[k])
+        twater_eff_intervals[k] = twater_new
+        tint_true[k + 1] = tint_new
+        tint_meas[k + 1] = float(p.quantize_temp(tint_new))
         u_prev = u0
+
+        # Mise à jour de l'estimateur pour le pas suivant avec les mesures
+        # quantifiées (Text de l'intervalle écoulé et nouvelle mesure Tint).
+        xo_hat = p.a_outdoor * xo_hat + (1.0 - p.a_outdoor) * float(text_meas[k])
+        xh_hat = (float(tint_meas[k + 1]) - p.gain_outdoor * xo_hat) / p.gain_heating
 
     # Entrées appliquées sur chaque intervalle [k, k+1] (pour un tracé en
     # escalier) ; le dernier point prolonge la dernière commande.
     u_applied = np.concatenate([u_intervals, u_intervals[-1:]])
-    # Température d'eau de consigne appliquée sur chaque intervalle.
-    twater_cmd = np.concatenate([
-        p.pct_to_water(u_intervals), p.pct_to_water(u_intervals[-1:])
-    ])
+    twater_cmd = np.concatenate([twater_eff_intervals, twater_eff_intervals[-1:]])
+    text = text_true.copy()
 
     res = {
         "name": name,
@@ -284,26 +345,29 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
         "tint_ref": tint_ref,
         "duration_h": duration_h,
         "time_h": times_s / 3600.0,
-        "tint": tint,
+        "tint": tint_true,
+        "tint_meas": tint_meas,
         "text": text,
+        "text_meas": text_meas,
         "twater_cmd": twater_cmd,
-        "twater_state": twater,
+        "twater_state": plant.twater,
         "u_pct": u_applied,
     }
 
     if verbose:
         final = -1
-        err = tint - tint_ref
+        err = tint_true - tint_ref
         res["metrics"] = {
-            "tint_final_c": float(tint[final]),
-            "tint_max_c": float(np.max(tint)),
-            "tint_min_c": float(np.min(tint)),
-            "depassement_c": float(max(0.0, np.max(tint) - tint_ref)),
-            "erreur_finale_c": float(tint[final] - tint_ref),
+            "tint_final_c": float(tint_true[final]),
+            "tint_measured_final_c": float(tint_meas[final]),
+            "tint_max_c": float(np.max(tint_true)),
+            "tint_min_c": float(np.min(tint_true)),
+            "depassement_c": float(max(0.0, np.max(tint_true) - tint_ref)),
+            "erreur_finale_c": float(tint_true[final] - tint_ref),
             "erreur_abs_moyenne_c": float(np.mean(np.abs(err))),
             "u_max_pct": float(np.max(u_intervals)),
             "u_moyen_pct": float(np.mean(u_intervals)),
-            "twater_max_c": float(np.max(twater_cmd)),
+            "twater_max_c": float(np.max(twater_eff_intervals)),
             "saturation_haute": bool(np.any(u_intervals >= p.u_max - 0.1)),
             "saturation_basse": bool(np.any(u_intervals <= p.u_min + 0.1)),
         }
@@ -318,10 +382,10 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
 def save_csv(res: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = np.column_stack([
-        res["time_h"], res["tint"], res["text"],
-        res["twater_cmd"], res["u_pct"],
+        res["time_h"], res["tint_meas"], res["text_meas"],
+        res["twater_cmd"], res["u_pct"], res["tint"], res["text"],
     ])
-    header = "temps_h,Tint_C,Text_C,Tchauffage_C,commande_pct"
+    header = "temps_h,Tint_mesuree_C,Text_mesure_C,Tchauffage_C,commande_pct,Tint_vraie_C,Text_vraie_C"
     np.savetxt(path, data, delimiter=",", header=header, comments="", fmt="%.4f")
 
 
@@ -333,8 +397,10 @@ def plot_result(res: dict, path: Path, show: bool = False) -> None:
 
     t = res["time_h"]
     fig, ax = plt.subplots(figsize=(11, 6.4))
-    ax.plot(t, res["tint"], label="Tint (°C)", color="#1f77b4", lw=2)
-    ax.plot(t, res["text"], label="Text (°C)", color="#2ca02c", lw=1.8)
+    ax.step(t, res["tint_meas"], where="post",
+            label="Tint mesurée (0,1 °C)", color="#1f77b4", lw=2)
+    ax.step(t, res["text_meas"], where="post",
+            label="Text mesurée (0,1 °C)", color="#2ca02c", lw=1.8)
     ax.step(t, res["twater_cmd"], where="post", label="Tchauffage (°C)",
             color="#d62728", lw=1.8)
     # État initial d'eau avant la première commande

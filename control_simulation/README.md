@@ -37,8 +37,26 @@ u (%)     = T_eau * 1,9 - 41
 ```
 
 La commande est bornée à `0 ≤ u ≤ 100 %`, ce qui limite la température d'eau
-de consigne à environ **21,6 – 74,2 °C**. Ce sont ces bornes qui sont imposées
-au contrôleur prédictif.
+de consigne à environ **21,6 – 74,2 °C** pour une commande active. Deux
+précisions physiques sont prises en compte :
+
+- **plancher thermique** : la température d'eau ne descend jamais en dessous
+  de `T_int` (l'eau est réchauffée par l'air intérieur) ;
+- **arrêt à 0 %** : la chaudière est arrêtée et l'eau se met à la température
+  intérieure (`T_eau = T_int`), sans descendre plus bas ; pour `u > 0 %`,
+  `T_eau = max((u + 41)/1,9, T_int)`.
+
+Les bornes 0–100 % sont imposées au contrôleur prédictif, qui tient compte de
+cette non-linéarité dans sa prédiction.
+
+### Quantification des mesures
+
+Les capteurs de température intérieure `Tint` et extérieure `Text` sont
+quantifiés à **0,1 °C** : la mesure est arrondie au dixième de degré. Le
+contrôleur utilise ces mesures quantifiées (et une prévision `Text` quantifiée
+à 0,1 °C) et estime ses états à partir de ces seules mesures : l'état
+extérieur filtré est suivi avec `Text` mesuré, puis l'état chauffage est
+déduit de `Tint` mesuré via `Tint = K_h x_h + K_o x_o`.
 
 ## Commande prédictive
 
@@ -66,9 +84,11 @@ J = Σ_{i=1..N_p} w_i (T_int_pred(i) - T_int_ref)²
   `R_u = 0,0001` pénalise le niveau de commande. Le tout avec les poids
   décroissants `λ_j`.
 
-L'optimisation sous contraintes `0 ≤ u_j ≤ 100` est résolue à chaque pas par
-`scipy.optimize.lsq_linear` (problème des moindres carrés linéaire borné). En
-simulation, la prévision de température extérieure est supposée parfaite.
+L'optimisation sous contraintes `0 ≤ u_j ≤ 100` est initialisée par le
+problème linéaire borné (`scipy.optimize.lsq_linear`) puis raffinée par
+`scipy.optimize.minimize` (SLSQP) avec le modèle réel de l'actionneur
+(arrêt/plancher thermique). En simulation, la prévision de température
+extérieure est supposée parfaite, puis quantifiée à 0,1 °C comme une mesure.
 
 ## Scénarios et résultats
 
@@ -77,9 +97,9 @@ simulation, la prévision de température extérieure est supposée parfaite.
 État initial : `T_int = 16 °C`, `T_ext = 5 °C`, `T_chauffage = 16 °C`.
 Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 
-- `T_int` atteint 18 °C en environ 1,5 h (17,9 °C dès 1,3 h), avec un dépassement maximal de
-  **0,07 °C** et une erreur finale de **−0,03 °C**.
-- Commande maximale **21,1 %** (eau ≈ 32,7 °C), commande moyenne **15,0 %**.
+- `T_int` atteint 18 °C en environ 1,5 h, avec un dépassement maximal de
+  **0,07 °C** et une erreur finale de **−0,05 °C**.
+- Commande maximale **20,8 %** (eau ≈ 32,5 °C), commande moyenne **14,9 %**.
 - La commande monte progressivement, redescend après l'atteinte de la
   consigne, puis remonte lentement : l'ambiance extérieure filtrée (`τ = 18 h`)
   continue de se refroidir et il faut davantage d'eau pour maintenir 18 °C.
@@ -91,20 +111,24 @@ Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 Consigne : maintien à `T_int = 18 °C`, avec `T_ext(t) = 10 − 2 t` (t en
 heures), durée 12 h (l'extérieur atteint −14 °C).
 
-- `T_int` reste entre **17,91 et 18,19 °C** (dépassement initial de 0,19 °C dû
-  à la commande minimale 0 % qui correspond à 21,6 °C d'eau), erreur finale
-  **−0,09 °C**.
-- Commande maximale **37,0 %** (eau ≈ 41,1 °C), moyenne **14,5 %**.
-- La commande reste d'abord à 0 % pendant environ 2 h (l'inertie de 18 h
-  retarde l'effet de la chute extérieure), puis augmente régulièrement et
-  sans à-coup (moins de 1 % par pas de 10 min) pour suivre la demande.
+- `T_int` reste entre **17,85 et 18,00 °C**, sans dépassement, avec une erreur
+  finale de **−0,07 °C**. La quantification à 0,1 °C et le tout-ou-rien à
+  0 % (l'eau reste à `T_int`) conduisent à de brèves impulsions de commande
+  de faible amplitude (~0,1–0,5 %) autour de 0,5–1,2 h, visibles comme un
+  petit créneau de `Tchauffage` dans le graphe.
+- Commande maximale **37,2 %** (eau ≈ 41,1 °C), moyenne **14,8 %**.
+- La commande reste globalement à 0 % au début (l'inertie de 18 h retarde
+  l'effet de la chute extérieure), puis augmente régulièrement pour suivre la
+  demande.
 - La borne basse 0 % est atteinte en début de simulation ; la borne haute
   100 % n'est pas atteinte sur ces 12 h.
 
 Les graphiques correspondants (`results/simulation1.png` et
-`results/simulation2.png`) tracent `Tint`, `Text`, `Tchauffage` (température
-d'eau commandée, axe gauche en °C) et la commande en % (axe droit), avec la
-consigne `Tint = 18 °C`.
+`results/simulation2.png`) tracent `Tint` et `Text` mesurés (escaliers dus à
+la quantification 0,1 °C), `Tchauffage` (température d'eau effective, axe
+gauche en °C) et la commande en % (axe droit), avec la consigne
+`Tint = 18 °C`. Les CSV contiennent aussi les valeurs vraies de `Tint` et
+`Text`.
 
 ## Exécution
 
