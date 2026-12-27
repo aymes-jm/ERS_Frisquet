@@ -60,6 +60,12 @@ function applyData(d){
   setText('mpc_status',d.mpc_status);
   setText('active_cmd',d.active_cmd===null?'--':d.active_cmd);
   setText('active_tw',d.active_tw===null?'--':Number(d.active_tw).toFixed(1));
+  var tintText='--';
+  if(d.int_temp!==null&&d.int_temp!==undefined&&d.int_temp!=='--'){
+    var tintVal=Number(d.int_temp);
+    if(!isNaN(tintVal)){tintText=tintVal.toFixed(1)+' °C';}
+  }
+  setText('summary_tint',tintText);
   var spText='manuel';
   if(d.control_mode==='auto'&&d.auto_setpoint!==null&&d.auto_setpoint!==undefined){
     spText=Number(d.auto_setpoint).toFixed(1)+' °C';
@@ -69,7 +75,7 @@ function applyData(d){
   if(d.active_cmd!==null&&d.active_cmd!==undefined){
     cmdText=String(d.active_cmd)+' %';
     if(d.active_tw!==null&&d.active_tw!==undefined){
-      cmdText+=' (Tchauffage : '+Number(d.active_tw).toFixed(1)+' °C)';
+      cmdText+=' ('+Number(d.active_tw).toFixed(1)+' °C)';
     }
   }
   setText('summary_cmd',cmdText);
