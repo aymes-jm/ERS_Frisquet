@@ -8,6 +8,7 @@ h2{font-size:17px;color:#0f4c81;margin:0 0 10px;}
 .sub{margin:8px 0 0;color:#64748b;font-size:13px;}
 .sub:empty{display:none;}
 .val{font-weight:600;color:#0f172a;}
+[hidden]{display:none!important;}
 .err{color:#b91c1c;font-weight:600;}
 .ok{color:#15803d;font-weight:600;}
 form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 12px;}
@@ -30,5 +31,8 @@ input[type=number]{width:80px;}
 form.grid input[type=number]{width:80px;}
 button{background:#0f4c81;color:#fff;border:0;border-radius:7px;padding:8px 16px;font-size:15px;cursor:pointer;}
 button:hover{background:#0b3a63;}
+button.secondary{background:#64748b;padding:5px 10px;font-size:13px;}
+button.secondary:hover{background:#475569;}
+.inline-form{display:inline-flex;margin:0 0 0 10px;}
 canvas{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;border-radius:8px;}
 @media(max-width:600px){body{padding:10px;}.card{padding:12px;}h1{font-size:23px;}.cfg-row{gap:8px;}}

@@ -19,6 +19,10 @@ import socket
 import time
 import ers_tx
 from umqtt.simple import MQTTClient
+try:
+    import os
+except ImportError:
+    import uos as os
 
 try:
     import ujson as json
@@ -60,6 +64,11 @@ INDOOR_STALE_MS = 3 * 60 * 1000
 OUTDOOR_STALE_MS = 5 * 60 * 1000
 CONTROL_PERIOD_MS = 10 * 60 * 1000
 CONFIG_PATH = "/config.json"
+SESSION_COOKIE_NAME = "frisquet_auth"
+SESSION_TTL_MS = 12 * 3600 * 1000
+MAX_SESSIONS = 4
+PASSWORD_MAX_LEN = 64
+DEFAULT_WEB_PASSWORD = "pwd"
 
 # Découverte automatique par mDNS : http://frisquet-ers-control.local/
 MDNS_HOSTNAME = "frisquet-ers-control"
@@ -117,6 +126,9 @@ wind_speed_unit = "m/s"
 # --- Configuration persistée (pilotage / régulation) ---
 control_mode = "auto"    # "auto" (régulation MPC) ou "manual"
 auto_mode = 0            # mode de commande auto : 0=ECO, 3=CONFORT, 4=HORS GEL
+web_password = DEFAULT_WEB_PASSWORD
+sessions = {}
+session_seq = 0
 auto_setpoint_c = 18.0   # consigne température intérieure demandée (°C)
 max_cmd_pct = 100        # commande maximale paramétrable (%)
 manual_mode = 0          # 0=ECO, 3=CONFORT, 4=HORS GEL
@@ -611,6 +623,7 @@ def save_config():
         modes_cfg[MODE_KEYS[m]] = mcfg
     cfg = {
         "control_mode": control_mode,
+        "web_password": web_password,
         "auto_mode": int(auto_mode),
         "auto_setpoint_c": float(auto_setpoint_c),
         "max_cmd_pct": int(max_cmd_pct),
@@ -630,7 +643,7 @@ def save_config():
 def load_config():
     global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct, manual_mode
     global manual_setpoint, has_manual_command, mpc, mpc_mode_params
-    global config_loaded
+    global config_loaded, web_password
     cfg = {}
     try:
         with open(CONFIG_PATH, "r") as fh:
@@ -641,6 +654,14 @@ def load_config():
         cfg = {}
 
     control_mode = "manual" if cfg.get("control_mode") == "manual" else "auto"
+    try:
+        raw_pw = cfg.get("web_password")
+    except Exception:
+        raw_pw = None
+    if isinstance(raw_pw, str) and 1 <= len(raw_pw) <= PASSWORD_MAX_LEN:
+        web_password = raw_pw
+    else:
+        web_password = DEFAULT_WEB_PASSWORD
     try:
         auto_mode = int(cfg.get("auto_mode", 0))
     except Exception:
@@ -827,7 +848,7 @@ def _mpc_params_json():
     return "{" + ",".join(parts) + "}"
 
 
-def build_data_json():
+def build_data_json(is_admin=False):
     now_ms = time.ticks_ms()
     err = "Aucune" if last_error is None else last_error
     indoor_ok = indoor_sensor_ok(now_ms)
@@ -848,6 +869,7 @@ def build_data_json():
     model = last_auto_model if last_auto_model is not None else mpc.last_model
     indoor_s = "true" if indoor_ok else "false"
     outdoor_s = "true" if outdoor_ok else "false"
+    admin_s = "true" if is_admin else "false"
     mpc_params_s = _mpc_params_json()
     return (
         '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
@@ -863,7 +885,7 @@ def build_data_json():
         '"active_cmd":%s,"active_tw":%s,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
         '"mpc_params":%s,'
-        '"last_sent_setpoint":%d,"last_sent_mode":%d}'
+        '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s}'
         % (_json_str(utc_now_str()), valid_count,
            _json_str(last_read_utc),
            _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
@@ -885,7 +907,7 @@ def build_data_json():
            active_cmd_s, active_tw_s, _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
            mpc_params_s,
-           last_sent_setpoint, last_sent_mode)
+           last_sent_setpoint, last_sent_mode, admin_s)
     )
 
 
@@ -954,6 +976,44 @@ def parse_float(value):
         return None
 
 
+def _hex_val(c):
+    o = ord(c)
+    if 48 <= o <= 57:
+        return o - 48
+    if 65 <= o <= 70:
+        return o - 55
+    if 97 <= o <= 102:
+        return o - 87
+    return -1
+
+
+def _url_decode(value):
+    s = value.replace("+", " ")
+    if "%" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "%" and i + 2 < n:
+            hi = _hex_val(s[i + 1])
+            lo = _hex_val(s[i + 2])
+            if hi >= 0 and lo >= 0:
+                out.append((hi << 4) | lo)
+                i += 3
+                continue
+        if ord(c) < 128:
+            out.append(ord(c))
+        else:
+            out.extend(c.encode("utf-8"))
+        i += 1
+    try:
+        return out.decode("utf-8")
+    except Exception:
+        return s
+
+
 def parse_query(query):
     params = {}
     for item in query.split("&"):
@@ -963,8 +1023,125 @@ def parse_query(query):
             key, value = item.split("=", 1)
         else:
             key, value = item, ""
-        params[key] = value
+        params[_url_decode(key)] = _url_decode(value)
     return params
+
+
+def _password_ok(candidate):
+    if candidate is None:
+        return False
+    try:
+        a = str(candidate)
+        b = str(web_password)
+    except Exception:
+        return False
+    if len(a) != len(b):
+        return False
+    diff = 0
+    for i in range(len(a)):
+        diff |= ord(a[i]) ^ ord(b[i])
+    return diff == 0
+
+
+def _cleanup_sessions(now_ms):
+    expired = []
+    for tok in sessions:
+        if time.ticks_diff(now_ms, sessions[tok]) > SESSION_TTL_MS:
+            expired.append(tok)
+    for tok in expired:
+        try:
+            del sessions[tok]
+        except Exception:
+            pass
+
+
+def _create_session():
+    global session_seq
+    now_ms = time.ticks_ms()
+    _cleanup_sessions(now_ms)
+    session_seq += 1
+    token = None
+    try:
+        raw = os.urandom(12)
+        parts = []
+        for b in raw:
+            parts.append("%02x" % b)
+        token = "".join(parts)
+    except Exception:
+        token = None
+    if not token:
+        token = "%08x%08x%04x" % (
+            time.ticks_ms() & 0xffffffff,
+            time.ticks_us() & 0xffffffff,
+            session_seq & 0xffff,
+        )
+    while len(sessions) >= MAX_SESSIONS:
+        oldest = None
+        oldest_ts = None
+        for tok in sessions:
+            ts = sessions[tok]
+            if oldest is None or time.ticks_diff(ts, oldest_ts) < 0:
+                oldest = tok
+                oldest_ts = ts
+        if oldest is None:
+            break
+        try:
+            del sessions[oldest]
+        except Exception:
+            break
+    sessions[token] = now_ms
+    return token
+
+
+def _session_valid(token):
+    if not token or token not in sessions:
+        return False
+    now_ms = time.ticks_ms()
+    if time.ticks_diff(now_ms, sessions[token]) > SESSION_TTL_MS:
+        try:
+            del sessions[token]
+        except Exception:
+            pass
+        return False
+    sessions[token] = now_ms
+    return True
+
+
+def _destroy_session(token):
+    if token and token in sessions:
+        try:
+            del sessions[token]
+        except Exception:
+            pass
+
+
+def _invalidate_sessions_except(keep_token):
+    to_del = []
+    for tok in sessions:
+        if tok != keep_token:
+            to_del.append(tok)
+    for tok in to_del:
+        try:
+            del sessions[tok]
+        except Exception:
+            pass
+
+
+def _extract_cookie(cookie_header, name):
+    if not cookie_header:
+        return None
+    for part in cookie_header.split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() == name:
+                return v.strip()
+    return None
+
+
+def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
+    return "Set-Cookie: %s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d\r\n" % (
+        SESSION_COOKIE_NAME, token, max_age_seconds)
 
 
 def apply_mpc_config(query):
@@ -1172,22 +1349,35 @@ def send_ers_group(mode, setpoint):
             ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
 
 
-def send_http_redirect(conn):
+def send_http_redirect(conn, extra_headers=""):
     body = b"Commande enregistree"
     header = (
         "HTTP/1.1 303 See Other\r\n"
         "Location: /\r\n"
         "Content-Type: text/plain; charset=utf-8\r\n"
         "Content-Length: %d\r\n"
-        "Connection: close\r\n\r\n" % len(body)
+        "%s"
+        "Connection: close\r\n\r\n" % (len(body), extra_headers)
     )
     conn.sendall(header.encode("utf-8"))
     conn.sendall(body)
 
 
-def send_http_data(conn, data, chunk_size=256):
-    """Envoi non bloquant avec reprise : laisse la pile WiFi/lwIP progresser."""
-    conn.setblocking(False)
+def send_http_json(conn, status, json_text, extra_headers=""):
+    body = json_text.encode("utf-8")
+    header = (
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Cache-Control: no-store\r\n"
+        "%s"
+        "Connection: close\r\n\r\n" % (status, len(body), extra_headers)
+    )
+    conn.sendall(header.encode("utf-8"))
+    conn.sendall(body)
+
+
+def _send_http_bytes(conn, data, chunk_size=512):
     n = len(data)
     pos = 0
     deadline = time.ticks_add(time.ticks_ms(), 5000)
@@ -1205,29 +1395,152 @@ def send_http_data(conn, data, chunk_size=256):
             time.sleep_ms(10)
 
 
+def send_http_data(conn, data, chunk_size=256):
+    """Envoi non bloquant avec reprise : laisse la pile WiFi/lwIP progresser."""
+    conn.setblocking(False)
+    _send_http_bytes(conn, data, chunk_size)
+
+
+def send_http_file(conn, header_bytes, path, chunk_size=512):
+    """Envoie un fichier statique par petits blocs sans le charger en RAM."""
+    gc.collect()
+    conn.setblocking(False)
+    _send_http_bytes(conn, header_bytes, chunk_size)
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            _send_http_bytes(conn, chunk, chunk_size)
+
+
+def _read_http_request(conn):
+    conn.settimeout(0.5)
+    try:
+        data = conn.recv(1024)
+    except Exception:
+        return None
+    if not data:
+        return None
+    while b"\r\n\r\n" not in data and len(data) < 4096:
+        try:
+            chunk = conn.recv(1024)
+        except Exception:
+            break
+        if not chunk:
+            break
+        data += chunk
+    sep = data.find(b"\r\n\r\n")
+    if sep < 0:
+        head_bytes = data
+        body_bytes = b""
+    else:
+        head_bytes = data[:sep]
+        body_bytes = data[sep + 4:]
+    head_text = head_bytes.decode("utf-8", "replace")
+    lines = head_text.split("\r\n")
+    first_line = lines[0] if lines else ""
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    try:
+        cl = int(headers.get("content-length", "0"))
+    except Exception:
+        cl = 0
+    if cl < 0:
+        cl = 0
+    if cl > 4096:
+        cl = 4096
+    while len(body_bytes) < cl:
+        try:
+            chunk = conn.recv(cl - len(body_bytes))
+        except Exception:
+            break
+        if not chunk:
+            break
+        body_bytes += chunk
+    body_text = ""
+    if cl > 0:
+        try:
+            body_text = body_bytes[:cl].decode("utf-8", "replace")
+        except Exception:
+            body_text = ""
+    return first_line, headers, body_text
+
+
 def handle_http(srv):
+    global web_password
     try:
         conn, addr = srv.accept()
     except OSError:
         return
     try:
-        conn.settimeout(0.5)
-        request = b""
-        try:
-            request = conn.recv(1024)
-        except Exception:
-            pass
-        if not request:
+        req = _read_http_request(conn)
+        if req is None:
             # Connexion de préconnexion (navigateur) sans requête : ne rien envoyer
             return
+        first_line, headers, body_text = req
         conn.settimeout(2.0)
-        first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
         parts = first_line.split()
+        method = parts[0].upper() if len(parts) > 0 else "GET"
         path = parts[1] if len(parts) > 1 else "/"
         if "?" in path:
             route, query = path.split("?", 1)
         else:
             route, query = path, ""
+
+        cookie_token = _extract_cookie(headers.get("cookie", ""),
+                                       SESSION_COOKIE_NAME)
+        is_admin = _session_valid(cookie_token)
+
+        if route == "/login":
+            if method != "POST":
+                send_http_json(conn, "405 Method Not Allowed",
+                               '{"ok":false,"error":"POST requis"}')
+                return
+            params = parse_query(body_text)
+            if _password_ok(params.get("password")):
+                token = _create_session()
+                send_http_json(conn, "200 OK", '{"ok":true}',
+                               _auth_cookie_header(token))
+            else:
+                send_http_json(conn, "401 Unauthorized",
+                               '{"ok":false,"error":"Mot de passe incorrect"}')
+            return
+        if route == "/logout":
+            _destroy_session(cookie_token)
+            send_http_redirect(conn, _auth_cookie_header("", 0))
+            return
+        if route == "/password":
+            if not is_admin:
+                send_http_json(conn, "403 Forbidden",
+                               '{"ok":false,"error":"Administrateur requis"}')
+                return
+            if method != "POST":
+                send_http_json(conn, "405 Method Not Allowed",
+                               '{"ok":false,"error":"POST requis"}')
+                return
+            params = parse_query(body_text)
+            new_pw = params.get("new_password")
+            if (new_pw is None or len(new_pw) < 1 or
+                    len(new_pw) > PASSWORD_MAX_LEN):
+                send_http_json(
+                    conn, "400 Bad Request",
+                    '{"ok":false,"error":"Mot de passe invalide (1..64 caracteres)"}')
+                return
+            web_password = new_pw
+            save_config()
+            _invalidate_sessions_except(cookie_token)
+            send_http_json(conn, "200 OK", '{"ok":true}')
+            return
+
+        if route in ("/cmd", "/manual", "/auto", "/config"):
+            if not is_admin:
+                send_http_json(conn, "403 Forbidden",
+                               '{"ok":false,"error":"Administrateur requis"}')
+                return
 
         if route == "/cmd" or route == "/manual":
             schedule_command(query)
@@ -1244,8 +1557,10 @@ def handle_http(srv):
 
         header_extra = ""
         cache_control = "no-store"
+        file_path = None
+        file_size = 0
         if route == "/style.css" or route == "/app.js" or route in ("/", "/index.html") or route not in ("/data", "/history"):
-            use_gzip = b"gzip" in request.lower()
+            use_gzip = "gzip" in headers.get("accept-encoding", "").lower()
             if route == "/style.css":
                 path = "/static/style.css.gz" if use_gzip else "/static/style.css"
                 content_type = "text/css; charset=utf-8"
@@ -1258,14 +1573,14 @@ def handle_http(srv):
                 path = "/static/index.html.gz" if use_gzip else "/static/index.html"
                 content_type = "text/html; charset=utf-8"
             try:
-                with open(path, "rb") as fh:
-                    body_bytes = fh.read()
+                file_size = int(os.stat(path)[6])
+                file_path = path
             except Exception:
                 body_bytes = b""
             if use_gzip:
                 header_extra = "Content-Encoding: gzip\r\n"
         elif route == "/data":
-            body_bytes = build_data_json().encode("utf-8")
+            body_bytes = build_data_json(is_admin).encode("utf-8")
             content_type = "application/json; charset=utf-8"
         else:
             part = 0
@@ -1279,6 +1594,18 @@ def handle_http(srv):
             gc.collect()
             body_bytes = build_history_json(part).encode("utf-8")
             content_type = "application/json; charset=utf-8"
+        if file_path is not None:
+            header = (
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: %s\r\n"
+                "Content-Length: %d\r\n"
+                "Cache-Control: %s\r\n"
+                "%s"
+                "Connection: close\r\n\r\n"
+                % (content_type, file_size, cache_control, header_extra)
+            )
+            send_http_file(conn, header.encode("utf-8"), file_path, 512)
+            return
         header = (
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: %s\r\n"

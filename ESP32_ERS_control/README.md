@@ -120,20 +120,43 @@ de commande, 24 pas de retard) sont figés dans le code.
 
 ## Page web et API
 
+### Accès et sécurité
+
+La page fonctionne selon deux profils :
+
+- **standard** (sans session) : visualisation uniquement (état, capteurs,
+  historique, graphiques et explications) ;
+- **admin** (après connexion) : possibilité de modifier les paramètres MPC,
+  d'activer la régulation, d'envoyer une commande manuelle et de changer le
+  mot de passe.
+
+Le mot de passe initial est `pwd`. En mode admin, un champ sécurisé permet de
+le modifier ; il est persisté dans `/config.json` (`web_password`). Les routes
+`/auto`, `/cmd`, `/manual`, `/config` et `/password` exigent une session
+administrateur (cookie de session `HttpOnly`, valable 12 h, sessions en RAM
+perdues au redémarrage). Le mot de passe n'est jamais renvoyé dans `/data`.
+
+Routes d'authentification :
+- `POST /login` avec `password=...` : crée une session admin ;
+- `POST /logout` : détruit la session et efface le cookie ;
+- `POST /password` avec `new_password=...` (admin requis) : change le mot de
+  passe et invalide les autres sessions.
+
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
   `static/index.html` ; l'état capteurs/MPC, les formulaires auto, manuel et
   configuration MPC, les deux graphiques 6 h et la section d'explications des
   paramètres sont remplis par `app.js` depuis `/data` et `/history`.
 - `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active la régulation
-  automatique et choisit le mode de commande (ECO par défaut).
-- `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC).
+  automatique et choisit le mode de commande (ECO par défaut) — admin requis.
+- `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC) —
+  admin requis.
 - `/config?<paramètres MPC>` : met à jour la configuration MPC, y compris les
-  paramètres thermiques par mode (`tau_heating_h_eco`, etc.).
+  paramètres thermiques par mode (`tau_heating_h_eco`, etc.) — admin requis.
 - Les boutons « Activer la régulation » et « Appliquer la configuration MPC »
   affichent à leur droite l'état de la demande : `standby`, `en cours` ou
   `appliqué` (retour automatique à `standby` après 5 s).
 - `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
-  `Tchauffage` estimé).
+  `Tchauffage` estimé, indicateur `is_admin`).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`

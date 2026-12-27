@@ -1,7 +1,15 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
 var dirty={auto:false,manual:false,cfg:false};
-var applyState={auto:'standby',config:'standby'};
-var applyTimers={auto:null,config:null};
+var applyState={auto:'standby',config:'standby',password:'standby'};
+var applyTimers={auto:null,config:null,password:null};
+var isAdmin=null;
+function updateAuthUI(){
+  var admin=!!isAdmin;
+  var els=document.querySelectorAll('.admin-only');
+  for(var i=0;i<els.length;i++){els[i].hidden=!admin;}
+  var lv=document.getElementById('login_view');if(lv){lv.style.display=admin?'none':'block';}
+  var av=document.getElementById('admin_view');if(av){av.style.display=admin?'block':'none';}
+}
 function setApplyState(kind,state){
   applyState[kind]=state;
   if(applyTimers[kind]){clearTimeout(applyTimers[kind]);applyTimers[kind]=null;}
@@ -34,6 +42,8 @@ trackForm('form-config','cfg','config');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function applyData(d){
+  var admin=!!d.is_admin;
+  if(isAdmin!==admin){isAdmin=admin;updateAuthUI();}
   setText('utc',d.utc);setText('valid_count',d.valid_count);setText('last_read_utc',d.last_read_utc);
   setText('int_temp',d.int_temp);setText('int_hum',d.int_hum);setText('int_press',d.int_press);
   setText('ext_temp',d.ext_temp);setText('ext_unit',d.ext_unit);setText('ext_hum',d.ext_hum);
@@ -81,9 +91,9 @@ function submitForm(kind,form){
   var q=formQuery(form);
   var url=action+(q?('?'+q):'');
   setApplyState(kind,'en cours');
-  fetch(url,{cache:'no-store'}).then(function(r){
+  fetch(url,{cache:'no-store',credentials:'same-origin'}).then(function(r){
     if(!r.ok){throw new Error('HTTP '+r.status);}
-    return fetch('/data',{cache:'no-store'});
+    return fetch('/data',{cache:'no-store',credentials:'same-origin'});
   }).then(function(r){return r.json();}).then(function(d){
     var ok;
     if(kind==='auto'){
@@ -104,6 +114,40 @@ function submitForm(kind,form){
   if(fa){fa.addEventListener('submit',function(e){e.preventDefault();submitForm('auto',fa);});}
   var fc=document.getElementById('form-config');
   if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
+  var fl=document.getElementById('form-login');
+  if(fl){
+    fl.addEventListener('submit',function(e){
+      e.preventDefault();
+      var inp=document.getElementById('login_password');
+      var msg=document.getElementById('login_msg');
+      if(!inp){return;}
+      if(msg){msg.textContent='Connexion...';}
+      fetch('/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'})
+        .then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:(r.ok&&!!j.ok),error:j.error||''};});})
+        .then(function(res){
+          if(res.ok){window.location.reload();}
+          else{if(msg){msg.textContent=res.error||'Mot de passe incorrect';}inp.value='';}
+        }).catch(function(){if(msg){msg.textContent='Erreur de connexion';}});
+    });
+  }
+  var fp=document.getElementById('form-password');
+  if(fp){
+    fp.addEventListener('input',function(){if(applyState.password!=='en cours'){setApplyState('password','standby');}});
+    fp.addEventListener('submit',function(e){
+      e.preventDefault();
+      if(applyState.password==='en cours'){return;}
+      var inp=document.getElementById('new_password');
+      var msg=document.getElementById('password_msg');
+      if(!inp||!inp.value){if(msg){msg.textContent='Erreur : mot de passe vide';}return;}
+      setApplyState('password','en cours');
+      fetch('/password',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'new_password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'})
+        .then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:(r.ok&&!!j.ok),error:j.error||''};});})
+        .then(function(res){
+          if(res.ok){inp.value='';if(msg){msg.textContent='Mot de passe modifié';}setApplyState('password','appliqué');}
+          else{if(msg){msg.textContent=res.error||'Erreur';}setApplyState('password','standby');}
+        }).catch(function(){if(msg){msg.textContent='Erreur de connexion';}setApplyState('password','standby');});
+    });
+  }
 })();
 refreshData();
 

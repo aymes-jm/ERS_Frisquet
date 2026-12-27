@@ -12,13 +12,43 @@
 <h1>Frisquet-ERS-control</h1>
 <p class="clock">Heure UTC : <span id="utc">--</span></p>
 
+<div class="card" id="auth_card">
+<div id="login_view">
+<h2>Accès administrateur</h2>
+<p class="sub">Mode standard : visualisation uniquement. Connectez-vous en administrateur pour modifier les paramètres ou envoyer des commandes.</p>
+<form id="form-login" method="post" action="/login">
+<label>Mot de passe : <input id="login_password" name="password" type="password" maxlength="64" autocomplete="current-password" required></label>
+<div class="btn-row">
+<button type="submit">Se connecter</button>
+<span id="login_msg" class="sub"></span>
+</div>
+</form>
+</div>
+<div id="admin_view" hidden>
+<div class="line">Mode : <span class="ok">ADMIN</span> — modification des paramètres et envoi de commandes autorisés.
+<form id="form-logout" method="post" action="/logout" class="inline-form">
+<button type="submit" class="secondary">Se déconnecter</button>
+</form>
+</div>
+<h2 style="margin-top:12px">Changer le mot de passe</h2>
+<form id="form-password" method="post" action="/password">
+<label>Nouveau mot de passe : <input id="new_password" name="new_password" type="password" minlength="1" maxlength="64" autocomplete="new-password" required></label>
+<div class="btn-row">
+<button type="submit">Changer le mot de passe</button>
+<span id="password_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub" id="password_msg"></p>
+</div>
+</div>
+
 <div class="card">
 <h2>Régulation MPC</h2>
 <p class="line">Mode : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
 <p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
 <p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
 <h2 style="margin-top:14px">Consigne automatique</h2>
-<form id="form-auto" method="get" action="/auto">
+<form id="form-auto" method="get" action="/auto" class="admin-only" hidden>
 <label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
 <label>Commande max (%) : <input id="max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
 <label>Mode de commande : <select id="auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
@@ -27,9 +57,9 @@
 <span id="auto_state" class="apply-state state-standby">standby</span>
 </div>
 </form>
-<p class="sub" id="auto_msg"></p>
+<p class="sub admin-only" id="auto_msg" hidden></p>
 <h2 style="margin-top:14px">Commande manuelle (débraye le MPC)</h2>
-<form id="form-manual" method="get" action="/cmd">
+<form id="form-manual" method="get" action="/cmd" class="admin-only" hidden>
 <label>Mode : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <label>Consigne : <input id="consigne" name="consigne" type="number" min="0" max="100" value="0"> %</label>
 <button type="submit">Envoyer en manuel</button>
@@ -53,7 +83,7 @@
 
 <div class="card">
 <h2>Configuration MPC</h2>
-<form id="form-config" method="get" action="/config" class="grid">
+<form id="form-config" method="get" action="/config" class="grid admin-only" hidden>
 <div class="cfg-group">
 <h3>Horizons et retard</h3>
 <div class="cfg-row">
@@ -112,7 +142,7 @@
 <span id="config_state" class="apply-state state-standby">standby</span>
 </div>
 </form>
-<p class="sub" id="config_msg"></p>
+<p class="sub admin-only" id="config_msg" hidden></p>
 </div>
 
 <div class="card">
