@@ -1,12 +1,22 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
-function setApplyState(kind,state){
-  var e=document.getElementById(kind+'_state');if(!e){return;}
-  e.textContent=state;
-  var cls=state==='en cours'?'loading':(state==='appliqué'?'applied':'standby');
-  e.className='apply-state state-'+cls;
-}
 var dirty={auto:false,manual:false,cfg:false};
 var applyState={auto:'standby',config:'standby'};
+var applyTimers={auto:null,config:null};
+function setApplyState(kind,state){
+  applyState[kind]=state;
+  if(applyTimers[kind]){clearTimeout(applyTimers[kind]);applyTimers[kind]=null;}
+  var e=document.getElementById(kind+'_state');if(e){
+    e.textContent=state;
+    var cls=state==='en cours'?'loading':(state==='appliqué'?'applied':'standby');
+    e.className='apply-state state-'+cls;
+  }
+  if(state==='appliqué'){
+    applyTimers[kind]=setTimeout(function(){
+      applyTimers[kind]=null;
+      if(applyState[kind]==='appliqué'){setApplyState(kind,'standby');}
+    },5000);
+  }
+}
 function trackForm(id,dirtyKey,stateKey){
   var f=document.getElementById(id);if(!f){return;}
   function changed(){

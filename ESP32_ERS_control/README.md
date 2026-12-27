@@ -131,7 +131,7 @@ de commande, 24 pas de retard) sont figés dans le code.
   paramètres thermiques par mode (`tau_heating_h_eco`, etc.).
 - Les boutons « Activer la régulation » et « Appliquer la configuration MPC »
   affichent à leur droite l'état de la demande : `standby`, `en cours` ou
-  `appliqué`.
+  `appliqué` (retour automatique à `standby` après 5 s).
 - `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
   `Tchauffage` estimé).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
