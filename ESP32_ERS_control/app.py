@@ -1,0 +1,1732 @@
+# Frisquet-ERS-control — régulation MPC et monitoring sur ESP32
+# ----------------------------------------------------------------
+# - Capteurs MQTT : Tint sur tele/LAMPESALON/SENSOR, Text sur tele/WIND/SENSOR
+# - Régulation automatique en mode ECO (0) : consigne = température intérieure
+#   demandée (°C), commande max en % paramétrable, MPC embarqué (control.py)
+# - Repli : perte Text -> modèle Tint seul ; perte Tint -> HORS GEL 0 %
+# - Mode manuel débrayable, avec commande ECO/CONFORT/HORS GEL et auto-repeat
+# - Commande logique toutes les 10 min = 2 groupes de 3 trames ERS à +30 s
+# - Serveur web "Frisquet-ERS-control" : pilotage + monitoring 6 h
+# - LED GPIO22 active LOW 200 ms, WiFi DOMOTIC, NTP, MQTT, mDNS
+
+from machine import Pin
+import array
+import gc
+import network
+import ntptime
+import socket
+import time
+import ers_tx
+from control import MPCController
+from umqtt.simple import MQTTClient
+
+try:
+    import ujson as json
+except ImportError:
+    import json
+
+try:
+    import ustruct as struct
+except ImportError:
+    import struct
+
+# --- Configuration ---
+WIFI_SSID = "DOMOTIC"
+WIFI_PASSWORD = "Hello!?123"
+HTTP_PORT = 80
+
+# Capteurs d'environnement intérieur et extérieur sur le serveur MQTT
+MQTT_HOST = "192.168.1.7"
+MQTT_PORT = 1883
+MQTT_TOPIC = "tele/LAMPESALON/SENSOR"
+MQTT_TOPIC_BYTES = MQTT_TOPIC.encode()
+MQTT_TOPIC_WIND = "tele/WIND/SENSOR"
+MQTT_TOPIC_WIND_BYTES = MQTT_TOPIC_WIND.encode()
+MQTT_CLIENT_ID = b"frisquet-ers-control"
+MQTT_KEEPALIVE = 60
+MQTT_RECONNECT_MS = 5000
+MQTT_PING_MS = 20000
+
+# Historique graphique : 6 heures, un échantillon toutes les 30 s
+HISTORY_WINDOW_MS = 6 * 3600 * 1000
+HISTORY_SAMPLE_MS = 30000
+HISTORY_MAX_SAMPLES = HISTORY_WINDOW_MS // HISTORY_SAMPLE_MS + 2
+HISTORY_CHUNK = 60
+TEMP_SENTINEL = -32768
+CMD_SENTINEL = -32768
+
+# Péremption des capteurs MQTT (échantillonnage capteur ~30 s)
+INDOOR_STALE_MS = 3 * 60 * 1000
+OUTDOOR_STALE_MS = 5 * 60 * 1000
+CONTROL_PERIOD_MS = 10 * 60 * 1000
+CONFIG_PATH = "/config.json"
+
+# Découverte automatique par mDNS : http://frisquet-ers-control.local/
+MDNS_HOSTNAME = "frisquet-ers-control"
+MDNS_ADDR = "224.0.0.251"
+MDNS_PORT = 5353
+MDNS_TTL = 120
+# Sur ESP32 MicroPython, le répondeur mDNS est intégré (port 5353 déjà occupé) :
+# on utilise network.hostname() au lieu du répondeur maison.
+USE_CUSTOM_MDNS = False
+
+# LED intégrée ESP32 : GPIO22 sur cette carte, active à l'état bas.
+# Mettre LED_ACTIVE_LOW = False si la LED de votre carte est active à l'état haut.
+LED_PIN = 22
+LED_ACTIVE_LOW = True
+LED_ON = 0 if LED_ACTIVE_LOW else 1
+LED_OFF = 1 if LED_ACTIVE_LOW else 0
+LED_ON_MS = 200
+
+# Commande chaudière depuis la page web : batterie toujours OK (0).
+ERS_BATTERY = 0
+ERS_COMMAND_INTERVAL_US = 30000000  # 30 s entre débuts des 2 groupes
+# Par défaut le WiFi reste actif pendant l'émission (RMT n'est pas perturbé).
+# Mettre True pour couper le WiFi uniquement pendant chaque groupe.
+ERS_CUT_WIFI_DURING_TX = False
+AUTO_REPEAT_PERIOD_MS = CONTROL_PERIOD_MS
+MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
+
+# --- État global du capteur / page web ---
+valid_count = 0          # compteur 16 bits : 0..65535
+last_temp = None
+last_hum = None
+last_press = None
+last_error = "en attente MQTT"
+last_read_utc = "--"     # heure UTC de la dernière lecture valide
+last_int_ms = None       # ticks_ms de la dernière mesure intérieure valide
+ntp_synced = False
+mqtt_event_pending = False  # clignotement LED sur mesure MQTT valide
+
+# Environnement extérieur (topic tele/WIND/SENSOR)
+ext_temp = None
+ext_hum = None
+ext_dew = None
+ext_temp_unit = "C"
+ext_last_read_utc = "--"
+last_ext_ms = None       # ticks_ms de la dernière mesure extérieure valide
+wind_speed_act = None
+wind_speed_avg = None
+wind_speed_max = None
+wind_dir_card = None
+wind_dir_deg = None
+wind_speed_unit = "m/s"
+
+# --- Configuration persistée (pilotage / régulation) ---
+control_mode = "auto"    # "auto" (régulation MPC) ou "manual"
+auto_setpoint_c = 18.0   # consigne température intérieure demandée (°C)
+max_cmd_pct = 100        # commande maximale paramétrable (%)
+manual_mode = 0          # 0=ECO, 3=CONFORT, 4=HORS GEL
+manual_setpoint = 0      # consigne manuelle (%)
+has_manual_command = False
+config_loaded = False
+config_msg = ""
+auto_msg = ""
+failsafe_active = False
+boot_ms = None
+
+# Paramètres MPC réglables (bornes), les tailles max de buffers, le pas de
+# temps, la quantification capteur et la calibration actionneur sont figés.
+# (nom, libellé, entier, défaut, min, max, pas)
+MPC_FIELD_DEFS = (
+    ("n_pred", "Horizon prédiction Np (pas)", True, 12, 1, 48, 1),
+    ("n_ctrl", "Horizon commande Nu (pas)", True, 6, 1, 24, 1),
+    ("delay_samples", "Retard d (pas)", True, 0, 0, 24, 1),
+    ("tau_heating_h", "Constante chauffage (h)", False, 2.0, 0.5, 12.0, 0.1),
+    ("tau_outdoor_h", "Constante extérieur (h)", False, 18.0, 4.0, 72.0, 0.5),
+    ("gain_heating", "Gain K_h", False, 0.35, 0.05, 0.95, 0.01),
+    ("gain_outdoor", "Gain K_o", False, 0.65, 0.05, 0.95, 0.01),
+    ("pred_weight_base", "Base poids prédiction", False, 1.35, 1.0, 3.0, 0.01),
+    ("pred_weight_gain", "Gain poids prédiction", False, 75.0, 1.0, 500.0, 1.0),
+    ("cmd_weight_base", "Base poids commande", False, 0.8, 0.3, 1.0, 0.01),
+    ("cmd_weight_gain", "Gain poids commande", False, 0.075, 0.001, 5.0, 0.001),
+    ("level_weight", "Poids niveau commande", False, 0.005, 0.0, 0.5, 0.001),
+)
+
+# --- État de la commande ERS / régulation ---
+cmd_status = "Aucune commande"
+pending_group1 = None    # (mode, setpoint, source)
+pending_group2 = None    # (mode, setpoint, deadline_us, source)
+last_sent_setpoint = 0   # dernière consigne envoyée (%)
+last_sent_mode = 0       # dernier mode envoyé (0=ECO, 3=CONFORT, 4=HORS GEL)
+last_cmd_start_ms = None # T0 du 1er groupe de la dernière commande
+next_periodic_ms = None  # prochaine commande logique périodique (10 min)
+next_auto_ms = None      # auto-répétition manuelle (10 min)
+last_manual_mode = None  # dernière commande manuelle (pour l'auto-répétition)
+last_manual_setpoint = 0
+mpc_status = "en attente"
+mpc = MPCController()
+active_cmd_pct = None    # dernière commande logique appliquée (%) ou None
+active_cmd_mode = None
+last_auto_pct = None
+last_auto_model = None
+
+# Historique circulaire 6 h (30 s) : Tint, Text, commande %, Tchauffage
+history_t = array.array('i', [0] * HISTORY_MAX_SAMPLES)
+history_in = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_out = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_cmd = array.array('h', [CMD_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_tw = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+history_head = 0
+history_count = 0
+
+
+def is_valid_measure(temp_c, hum_pct, press_hpa):
+    if temp_c is None or press_hpa is None:
+        return False
+    if temp_c < -40.0 or temp_c > 85.0:
+        return False
+    if press_hpa < 300.0 or press_hpa > 1100.0:
+        return False
+    if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
+        return False
+    return True
+
+
+def _json_number(obj, keys):
+    for key in keys:
+        try:
+            value = obj.get(key)
+        except Exception:
+            value = None
+        if value is None:
+            continue
+        try:
+            return float(value)
+        except Exception:
+            pass
+    return None
+
+
+def parse_sensor_payload(payload):
+    """Extrait (temp, hum, press) d'un payload JSON Tasmota (BME280/BMP280)."""
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode("utf-8", "replace")
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    candidates = []
+    for key in ("BME280", "BMP280", "BME680", "AM2301", "SHT3X", "DHT22", "Sensor"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            candidates.append(value)
+    candidates.append(data)
+    for sub in candidates:
+        temp = _json_number(sub, ("Temperature", "Temp", "temperature", "temp"))
+        hum = _json_number(sub, ("Humidity", "Hum", "humidity", "hum"))
+        press = _json_number(sub, ("Pressure", "Press", "pressure", "press"))
+        if temp is not None and (hum is not None or press is not None):
+            return temp, hum, press
+    return None
+
+
+def parse_outdoor_payload(payload):
+    """Extrait température/humidité/vent du payload Tasmota de tele/WIND/SENSOR."""
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode("utf-8", "replace")
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    temp = hum = dew = None
+    for key in ("SHT3X", "BME280", "BMP280", "AM2301", "DHT22", "Sensor"):
+        sub = data.get(key)
+        if isinstance(sub, dict):
+            if temp is None:
+                temp = _json_number(sub, ("Temperature", "Temp", "temperature", "temp"))
+            if hum is None:
+                hum = _json_number(sub, ("Humidity", "Hum", "humidity", "hum"))
+            if dew is None:
+                dew = _json_number(sub, ("DewPoint", "Dew", "dewpoint"))
+    if temp is None:
+        temp = _json_number(data, ("Temperature", "Temp", "temperature", "temp"))
+    if hum is None:
+        hum = _json_number(data, ("Humidity", "Hum", "humidity", "hum"))
+    if dew is None:
+        dew = _json_number(data, ("DewPoint", "Dew", "dewpoint"))
+
+    speed_act = speed_avg = speed_max = None
+    dir_card = dir_deg = None
+    tx20 = data.get("TX20")
+    if isinstance(tx20, dict):
+        speed = tx20.get("Speed")
+        if isinstance(speed, dict):
+            speed_act = _json_number(speed, ("Act", "act", "Actual"))
+            speed_avg = _json_number(speed, ("Avg", "avg"))
+            speed_max = _json_number(speed, ("Max", "max"))
+        direction = tx20.get("Dir")
+        if isinstance(direction, dict):
+            card = direction.get("Card")
+            if card is not None:
+                if isinstance(card, (bytes, bytearray)):
+                    card = card.decode("utf-8", "replace")
+                else:
+                    card = str(card)
+                dir_card = card
+            dir_deg = _json_number(direction, ("Deg", "deg"))
+
+    temp_unit = data.get("TempUnit")
+    if not isinstance(temp_unit, str) or not temp_unit:
+        temp_unit = None
+    speed_unit = data.get("SpeedUnit")
+    if not isinstance(speed_unit, str) or not speed_unit:
+        speed_unit = None
+    return (temp, hum, dew, speed_act, speed_avg, speed_max,
+            dir_card, dir_deg, temp_unit, speed_unit)
+
+
+def is_valid_outdoor(temp_c, hum_pct):
+    if temp_c is None:
+        return False
+    if temp_c < -60.0 or temp_c > 60.0:
+        return False
+    if hum_pct is not None and (hum_pct < 0.0 or hum_pct > 100.0):
+        return False
+    return True
+
+
+def on_mqtt_message(topic, msg):
+    global valid_count, last_temp, last_hum, last_press, last_error
+    global last_read_utc, mqtt_event_pending, last_int_ms, last_ext_ms
+    global ext_temp, ext_hum, ext_dew, ext_temp_unit, ext_last_read_utc
+    global wind_speed_act, wind_speed_avg, wind_speed_max
+    global wind_dir_card, wind_dir_deg, wind_speed_unit
+
+    if topic == MQTT_TOPIC_WIND_BYTES:
+        parsed = parse_outdoor_payload(msg)
+        if parsed is None:
+            print("WIND INVALID", msg)
+            return
+        (et, eh, ed, wsa, wsavg, wsmax, card, deg, tunit, sunit) = parsed
+        if not is_valid_outdoor(et, eh):
+            print("ERR WIND INVALID", et, eh)
+            return
+        ext_temp = et
+        last_ext_ms = time.ticks_ms()
+        if eh is not None:
+            ext_hum = eh
+        if ed is not None:
+            ext_dew = ed
+        if wsa is not None:
+            wind_speed_act = wsa
+        if wsavg is not None:
+            wind_speed_avg = wsavg
+        if wsmax is not None:
+            wind_speed_max = wsmax
+        if card is not None:
+            wind_dir_card = card
+        if deg is not None:
+            wind_dir_deg = deg
+        if tunit is not None:
+            ext_temp_unit = tunit
+        if sunit is not None:
+            wind_speed_unit = sunit
+        if ntp_synced:
+            ext_last_read_utc = utc_now_str()
+        mqtt_event_pending = True
+        eh_s = "--" if eh is None else "%.2f" % eh
+        wsavg_s = "--" if wsavg is None else "%.2f" % wsavg
+        wsmax_s = "--" if wsmax is None else "%.2f" % wsmax
+        card_s = "--" if card is None else str(card)
+        print("EXT TEMP=%.2f,HUM=%s,WIND_AVG=%s,WIND_MAX=%s,DIR=%s" % (
+            et, eh_s, wsavg_s, wsmax_s, card_s))
+        return
+
+    if topic != MQTT_TOPIC_BYTES:
+        return
+    parsed = parse_sensor_payload(msg)
+    if parsed is None:
+        last_error = "payload MQTT invalide"
+        print("MQTT INVALID", msg)
+        return
+    temp_c, hum_pct, press_hpa = parsed
+    if not is_valid_measure(temp_c, hum_pct, press_hpa):
+        last_error = "mesure MQTT invalide"
+        print("ERR MQTT INVALID", temp_c, hum_pct, press_hpa)
+        return
+    valid_count = (valid_count + 1) & 0xFFFF
+    last_temp = temp_c
+    last_hum = hum_pct
+    last_press = press_hpa
+    last_error = None
+    last_int_ms = time.ticks_ms()
+    if ntp_synced:
+        last_read_utc = utc_now_str()
+    mqtt_event_pending = True
+    if hum_pct is None:
+        print("TEMP=%.2f,PRESS=%.2f" % (temp_c, press_hpa))
+    else:
+        print("TEMP=%.2f,HUM=%.2f,PRESS=%.2f" % (temp_c, hum_pct, press_hpa))
+
+
+def connect_wifi(timeout_ms=15000):
+    try:
+        network.hostname(MDNS_HOSTNAME)
+    except Exception as e:
+        print("MDNS CFG ERR", e)
+    ap = network.WLAN(network.AP_IF)
+    ap.active(False)
+    sta = network.WLAN(network.STA_IF)
+    sta.active(True)
+    try:
+        # Latence WiFi réduite : désactive l'économie d'énergie du modem.
+        sta.config(pm=0)
+    except Exception as e:
+        print("WIFI PM ERR", e)
+    if not sta.isconnected():
+        sta.connect(WIFI_SSID, WIFI_PASSWORD)
+        t0 = time.ticks_ms()
+        while not sta.isconnected():
+            if time.ticks_diff(time.ticks_ms(), t0) > timeout_ms:
+                break
+            time.sleep_ms(100)
+    if sta.isconnected():
+        ip = sta.ifconfig()[0]
+        print("WIFI OK", ip)
+        if not USE_CUSTOM_MDNS:
+            print("MDNS OK http://%s.local/ (natif)" % MDNS_HOSTNAME)
+        return sta
+    print("WIFI FAIL")
+    return sta
+
+
+def utc_now_str():
+    t = time.gmtime()
+    return "%04d-%02d-%02d %02d:%02d:%02d" % (t[0], t[1], t[2], t[3], t[4], t[5])
+
+
+def sync_ntp():
+    try:
+        ntptime.host = "pool.ntp.org"
+        try:
+            ntptime.timeout = 2
+        except Exception:
+            pass
+        ntptime.settime()
+        return True
+    except Exception as e:
+        print("NTP ERR", e)
+        return False
+
+
+def indoor_sensor_ok(now_ms):
+    if last_temp is None or last_int_ms is None:
+        return False
+    age = time.ticks_diff(now_ms, last_int_ms)
+    return age <= INDOOR_STALE_MS
+
+
+def outdoor_sensor_ok(now_ms):
+    if ext_temp is None or last_ext_ms is None:
+        return False
+    age = time.ticks_diff(now_ms, last_ext_ms)
+    return age <= OUTDOOR_STALE_MS
+
+
+def indoor_sensor_lost(now_ms):
+    if last_int_ms is not None:
+        return time.ticks_diff(now_ms, last_int_ms) > INDOOR_STALE_MS
+    if boot_ms is not None:
+        return time.ticks_diff(now_ms, boot_ms) > INDOOR_STALE_MS
+    return False
+
+
+def record_history_sample(now_ms):
+    global history_head, history_count
+    history_t[history_head] = now_ms
+    history_in[history_head] = (
+        TEMP_SENTINEL if last_temp is None else int(round(last_temp * 100))
+    )
+    history_out[history_head] = (
+        TEMP_SENTINEL if ext_temp is None else int(round(ext_temp * 100))
+    )
+    pct = active_cmd_pct
+    if pct is None:
+        history_cmd[history_head] = CMD_SENTINEL
+        history_tw[history_head] = TEMP_SENTINEL
+    else:
+        history_cmd[history_head] = int(pct)
+        tw = None
+        if pct <= 0:
+            if last_temp is not None:
+                tw = float(last_temp)
+        else:
+            tw = (float(pct) + mpc.water_offset_c) / mpc.water_gain
+            if last_temp is not None:
+                tw = max(tw, float(last_temp))
+        history_tw[history_head] = (
+            TEMP_SENTINEL if tw is None else int(round(tw * 100))
+        )
+    history_head = (history_head + 1) % HISTORY_MAX_SAMPLES
+    if history_count < HISTORY_MAX_SAMPLES:
+        history_count += 1
+
+
+def reset_mpc_runtime():
+    """Réinitialise l'observateur MPC et la ligne de retard d'eau."""
+    global mpc_status
+    if mpc is None:
+        return
+    now_ms = time.ticks_ms()
+    tint = last_temp
+    if active_cmd_pct is not None:
+        u_pct = active_cmd_pct
+    else:
+        u_pct = last_sent_setpoint
+    if tint is not None:
+        tw = mpc.water_from_pct(u_pct, tint)
+        if tw is None:
+            tw = float(tint)
+        mpc.reset_water_history(tw)
+        if outdoor_sensor_ok(now_ms):
+            mpc.reset_observer(tint, ext_temp)
+        else:
+            mpc.reset_observer(tint, None)
+    else:
+        tw = mpc.water_from_pct(30.0, None)
+        if tw is None:
+            tw = 30.0
+        mpc.reset_water_history(tw)
+        mpc.reset_observer()
+
+
+def _mpc_defaults():
+    out = {}
+    for field in MPC_FIELD_DEFS:
+        out[field[0]] = field[3]
+    return out
+
+
+def _clamp(value, lo, hi):
+    if value < lo:
+        return lo
+    if value > hi:
+        return hi
+    return value
+
+
+def _mpc_values_from_current():
+    vals = {}
+    for field in MPC_FIELD_DEFS:
+        name = field[0]
+        val = getattr(mpc, name)
+        vals[name] = int(val) if field[2] else float(val)
+    return vals
+
+
+def _build_mpc(vals):
+    kwargs = {}
+    for field in MPC_FIELD_DEFS:
+        name = field[0]
+        val = vals[name]
+        kwargs[name] = int(val) if field[2] else float(val)
+    return MPCController(**kwargs)
+
+
+def save_config():
+    cfg = {
+        "control_mode": control_mode,
+        "auto_setpoint_c": float(auto_setpoint_c),
+        "max_cmd_pct": int(max_cmd_pct),
+        "manual_mode": int(manual_mode),
+        "manual_setpoint": int(manual_setpoint),
+        "has_manual_command": bool(has_manual_command),
+        "mpc": _mpc_values_from_current(),
+    }
+    try:
+        with open(CONFIG_PATH, "w") as fh:
+            fh.write(json.dumps(cfg))
+    except Exception as e:
+        print("CONFIG SAVE ERR", e)
+
+
+def load_config():
+    global control_mode, auto_setpoint_c, max_cmd_pct, manual_mode
+    global manual_setpoint, has_manual_command, mpc, config_loaded
+    cfg = {}
+    try:
+        with open(CONFIG_PATH, "r") as fh:
+            parsed = json.loads(fh.read())
+        if isinstance(parsed, dict):
+            cfg = parsed
+    except Exception:
+        cfg = {}
+
+    control_mode = "manual" if cfg.get("control_mode") == "manual" else "auto"
+    try:
+        auto_setpoint_c = _clamp(float(cfg.get("auto_setpoint_c", 18.0)),
+                                 5.0, 30.0)
+    except Exception:
+        auto_setpoint_c = 18.0
+    try:
+        max_cmd_pct = int(_clamp(int(cfg.get("max_cmd_pct", 100)), 0, 100))
+    except Exception:
+        max_cmd_pct = 100
+    try:
+        manual_mode = int(cfg.get("manual_mode", 0))
+    except Exception:
+        manual_mode = 0
+    if manual_mode not in (0, 3, 4):
+        manual_mode = 0
+    try:
+        manual_setpoint = int(_clamp(int(cfg.get("manual_setpoint", 0)),
+                                     0, 100))
+    except Exception:
+        manual_setpoint = 0
+    has_manual_command = bool(cfg.get("has_manual_command", False))
+
+    vals = _mpc_defaults()
+    raw_mpc = cfg.get("mpc")
+    if isinstance(raw_mpc, dict):
+        for field in MPC_FIELD_DEFS:
+            name = field[0]
+            if name not in raw_mpc:
+                continue
+            try:
+                if field[2]:
+                    v = int(raw_mpc[name])
+                else:
+                    v = float(raw_mpc[name])
+            except Exception:
+                continue
+            lo = field[4]
+            hi = field[5]
+            if name == "n_ctrl":
+                hi = min(hi, int(vals.get("n_pred", 12)))
+            vals[name] = int(_clamp(v, lo, hi)) if field[2] else _clamp(v, lo, hi)
+    if vals["n_ctrl"] > vals["n_pred"]:
+        vals["n_ctrl"] = vals["n_pred"]
+    mpc = _build_mpc(vals)
+    config_loaded = True
+
+
+def _fmt2(value):
+    return "--" if value is None else "%.2f" % value
+
+
+def _temp_unit_text(unit):
+    unit = unit or "C"
+    if len(unit) == 1:
+        return "\u00b0" + unit
+    return unit
+
+
+def _wind_dir_text():
+    if wind_dir_card is None and wind_dir_deg is None:
+        return "--"
+    parts = []
+    if wind_dir_card is not None:
+        parts.append(str(wind_dir_card))
+    if wind_dir_deg is not None:
+        parts.append("%.1f\u00b0" % wind_dir_deg)
+    return " ".join(parts)
+
+
+def _status_text():
+    if pending_group2 is not None:
+        rem_us = time.ticks_diff(pending_group2[2], time.ticks_us())
+        rem_s = (rem_us + 999999) // 1000000 if rem_us > 0 else 0
+        return "%s (groupe 2 dans %d s)" % (cmd_status, rem_s)
+    return cmd_status
+
+
+def _elapsed_text():
+    if last_cmd_start_ms is None:
+        return "--"
+    elapsed_ms = time.ticks_diff(time.ticks_ms(), last_cmd_start_ms)
+    if elapsed_ms < 0:
+        elapsed_ms = 0
+    total_s = elapsed_ms // 1000
+    return "%d min %02d s" % (total_s // 60, total_s % 60)
+
+
+def _next_cmd_text(now_ms):
+    if control_mode == "auto":
+        target = next_periodic_ms
+    else:
+        target = next_auto_ms
+    if target is None:
+        return "--"
+    rem_ms = time.ticks_diff(target, now_ms)
+    if rem_ms <= 0:
+        return "imminente"
+    rem_s = (rem_ms + 999) // 1000
+    return "%d min %02d s" % (rem_s // 60, rem_s % 60)
+
+
+def _model_text(model):
+    if model == "reduced":
+        return "Tint seul"
+    if model == "full":
+        return "complet"
+    return str(model)
+
+
+def _html_esc(value):
+    s = str(value)
+    s = s.replace("&", "&amp;").replace("<", "&lt;")
+    s = s.replace(">", "&gt;").replace('"', "&quot;")
+    return s
+
+
+def _json_str(value):
+    s = str(value)
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    s = s.replace("\n", "\\n").replace("\r", "\\r")
+    return '"' + s + '"'
+
+
+def build_data_json():
+    now_ms = time.ticks_ms()
+    err = "Aucune" if last_error is None else last_error
+    indoor_ok = indoor_sensor_ok(now_ms)
+    outdoor_ok = outdoor_sensor_ok(now_ms)
+    if active_cmd_pct is None:
+        active_cmd_s = "null"
+    else:
+        active_cmd_s = str(int(active_cmd_pct))
+    if active_cmd_pct is None:
+        active_tw_s = "null"
+    else:
+        tw = mpc.water_from_pct(active_cmd_pct, last_temp)
+        active_tw_s = "null" if tw is None else "%.2f" % tw
+    if last_auto_pct is None:
+        mpc_last_s = "null"
+    else:
+        mpc_last_s = str(int(last_auto_pct))
+    model = last_auto_model if last_auto_model is not None else mpc.last_model
+    indoor_s = "true" if indoor_ok else "false"
+    outdoor_s = "true" if outdoor_ok else "false"
+    return (
+        '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
+        '"int_temp":%s,"int_hum":%s,"int_press":%s,'
+        '"ext_temp":%s,"ext_unit":%s,"ext_hum":%s,'
+        '"wind_act":%s,"wind_avg":%s,"wind_max":%s,'
+        '"wind_unit":%s,"wind_dir":%s,"ext_last_utc":%s,'
+        '"err":%s,"status":%s,"elapsed":%s,'
+        '"control_mode":%s,"auto_setpoint":%.2f,"max_cmd":%d,'
+        '"manual_mode":%d,"manual_setpoint":%d,'
+        '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
+        '"indoor_ok":%s,"outdoor_ok":%s,'
+        '"active_cmd":%s,"active_tw":%s,"next_cmd":%s,'
+        '"config_msg":%s,"auto_msg":%s,'
+        '"last_sent_setpoint":%d,"last_sent_mode":%d}'
+        % (_json_str(utc_now_str()), valid_count,
+           _json_str(last_read_utc),
+           _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
+           _json_str(_fmt2(last_press)),
+           _json_str(_fmt2(ext_temp)),
+           _json_str(_temp_unit_text(ext_temp_unit)),
+           _json_str(_fmt2(ext_hum)),
+           _json_str(_fmt2(wind_speed_act)),
+           _json_str(_fmt2(wind_speed_avg)),
+           _json_str(_fmt2(wind_speed_max)),
+           _json_str(wind_speed_unit or ""), _json_str(_wind_dir_text()),
+           _json_str(ext_last_read_utc), _json_str(err),
+           _json_str(_status_text()), _json_str(_elapsed_text()),
+           _json_str(control_mode), float(auto_setpoint_c), int(max_cmd_pct),
+           int(manual_mode), int(manual_setpoint),
+           _json_str(mpc_status), _json_str(_model_text(model)),
+           mpc_last_s, indoor_s, outdoor_s,
+           active_cmd_s, active_tw_s, _json_str(_next_cmd_text(now_ms)),
+           _json_str(config_msg), _json_str(auto_msg),
+           last_sent_setpoint, last_sent_mode)
+    )
+
+
+def build_history_json(part=0):
+    now_ms = time.ticks_ms()
+    win_s = HISTORY_WINDOW_MS // 1000
+    start = (history_head - history_count) % HISTORY_MAX_SAMPLES
+    first_valid = 0
+    while first_valid < history_count:
+        idx = (start + first_valid) % HISTORY_MAX_SAMPLES
+        if time.ticks_diff(now_ms, history_t[idx]) <= HISTORY_WINDOW_MS:
+            break
+        first_valid += 1
+    valid_total = history_count - first_valid
+    parts = (valid_total + HISTORY_CHUNK - 1) // HISTORY_CHUNK
+    if parts < 1:
+        parts = 1
+    if part < 0:
+        part = 0
+    if part >= parts:
+        part = parts - 1
+    c0 = first_valid + part * HISTORY_CHUNK
+    c1 = c0 + HISTORY_CHUNK
+    if c1 > history_count:
+        c1 = history_count
+    out = ['{"window":', str(win_s), ',"parts":', str(parts),
+           ',"p":', str(part), ',"samples":[']
+    first = True
+    for k in range(c0, c1):
+        idx = (start + k) % HISTORY_MAX_SAMPLES
+        age_s = -time.ticks_diff(now_ms, history_t[idx]) / 1000.0
+        tin = history_in[idx]
+        tout = history_out[idx]
+        cmd = history_cmd[idx]
+        tw = history_tw[idx]
+        tin_s = "null" if tin == TEMP_SENTINEL else "%.2f" % (tin / 100.0)
+        tout_s = "null" if tout == TEMP_SENTINEL else "%.2f" % (tout / 100.0)
+        cmd_s = "null" if cmd == CMD_SENTINEL else str(int(cmd))
+        tw_s = "null" if tw == TEMP_SENTINEL else "%.2f" % (tw / 100.0)
+        if not first:
+            out.append(",")
+        first = False
+        out.append("[%.1f,%s,%s,%s,%s]" % (age_s, tin_s, tout_s, cmd_s, tw_s))
+    out.append("]}")
+    return "".join(out)
+
+
+def build_page():
+    now_ms = time.ticks_ms()
+    now_utc = utc_now_str()
+    err = "" if last_error is None else last_error
+    err_s = err if err else "Aucune"
+    status_s = _status_text()
+    elapsed_s = _elapsed_text()
+    next_cmd_s = _next_cmd_text(now_ms)
+    indoor_ok = indoor_sensor_ok(now_ms)
+    outdoor_ok = outdoor_sensor_ok(now_ms)
+    indoor_state_s = "OK" if indoor_ok else "absent"
+    outdoor_state_s = "OK" if outdoor_ok else "absent (repli Tint seul)"
+    mode_text = "AUTO (MPC)" if control_mode == "auto" else "MANUEL"
+    model = last_auto_model if last_auto_model is not None else mpc.last_model
+    model_s = _model_text(model)
+    active_pct_s = "--" if active_cmd_pct is None else str(int(active_cmd_pct))
+    if active_cmd_pct is None:
+        active_tw_s = "--"
+    else:
+        tw = mpc.water_from_pct(active_cmd_pct, last_temp)
+        active_tw_s = "--" if tw is None else "%.1f" % tw
+    auto_msg_s = _html_esc(auto_msg) if auto_msg else "--"
+    config_msg_s = _html_esc(config_msg) if config_msg else "--"
+
+    int_html = (
+        "<p class='line'>Intérieur : Température : "
+        "<span class='val' id='int_temp'>%s</span> °C | "
+        "Humidité : <span class='val' id='int_hum'>%s</span> %% | "
+        "Pression : <span class='val' id='int_press'>%s</span> hPa</p>"
+        "<p class='sub'>Lectures valides : <span id='valid_count'>%d</span> | "
+        "Dernière lecture UTC : <span id='last_read_utc'>%s</span></p>"
+        % (_fmt2(last_temp), _fmt2(last_hum), _fmt2(last_press),
+           valid_count, last_read_utc)
+    )
+    ext_html = (
+        "<p class='line'>Extérieur : Température : "
+        "<span class='val' id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
+        "Humidité : <span class='val' id='ext_hum'>%s</span> %%</p>"
+        "<p class='line'>Vent : actuel <span class='val' id='wind_act'>%s</span> "
+        "<span id='wind_unit'>%s</span> | moyen <span class='val' id='wind_avg'>%s</span> | "
+        "rafale <span class='val' id='wind_max'>%s</span> | direction "
+        "<span class='val' id='wind_dir'>%s</span></p>"
+        "<p class='sub'>Dernière lecture extérieure UTC : "
+        "<span id='ext_last_utc'>%s</span></p>"
+        % (_fmt2(ext_temp), _temp_unit_text(ext_temp_unit), _fmt2(ext_hum),
+           _fmt2(wind_speed_act), wind_speed_unit, _fmt2(wind_speed_avg),
+           _fmt2(wind_speed_max), _wind_dir_text(), ext_last_read_utc)
+    )
+
+    mode_options = []
+    for mode_value, mode_label in ((0, "ECO / réduit"), (3, "CONFORT"), (4, "HORS GEL")):
+        sel = " selected" if mode_value == last_sent_mode else ""
+        mode_options.append(
+            "<option value='%d'%s>%s</option>" % (mode_value, sel, mode_label)
+        )
+    mode_options_html = "".join(mode_options)
+
+    cfg_rows = []
+    for field in MPC_FIELD_DEFS:
+        name, label, is_int, default, lo, hi, step = field
+        val = getattr(mpc, name)
+        if is_int:
+            val_s = str(int(val))
+            lo_s = str(int(lo))
+            hi_s = str(int(hi))
+            step_s = str(int(step))
+        else:
+            val_s = str(float(val))
+            lo_s = str(float(lo))
+            hi_s = str(float(hi))
+            step_s = str(float(step))
+        cfg_rows.append(
+            "<label>%s : <input id='cfg_%s' name='%s' type='number' "
+            "min='%s' max='%s' step='%s' value='%s'></label>"
+            % (label, name, name, lo_s, hi_s, step_s, val_s)
+        )
+    cfg_fields_html = "".join(cfg_rows)
+
+    reg_html = (
+        "<div class='card'><h2>Régulation MPC</h2>"
+        "<p class='line'>Mode : <span id='control_mode' class='val'>" + mode_text +
+        "</span> | Modèle : <span id='mpc_model' class='val'>" + model_s +
+        "</span> | Capteur intérieur : <span id='indoor_state' class='val'>" + indoor_state_s +
+        "</span> | Extérieur : <span id='outdoor_state' class='val'>" + outdoor_state_s +
+        "</span></p>"
+        "<p class='line'>Statut : <span id='mpc_status' class='val'>" + _html_esc(mpc_status) +
+        "</span></p>"
+        "<p class='line'>Commande active : <span id='active_cmd' class='val'>" + active_pct_s +
+        "</span> % | Tchauffage : <span id='active_tw' class='val'>" + active_tw_s +
+        "</span> °C | Prochaine commande : <span id='next_cmd' class='val'>" + next_cmd_s +
+        "</span></p>"
+        "<h2 style='margin-top:14px'>Consigne automatique</h2>"
+        "<form id='form-auto' method='get' action='/auto'>"
+        "<label>Température intérieure demandée (°C) : "
+        "<input id='auto_setpoint' name='consigne' type='number' min='5' max='30' "
+        "step='0.1' value='" + ("%.1f" % float(auto_setpoint_c)) + "'></label>"
+        "<label>Commande max (%) : "
+        "<input id='max_cmd' name='max_cmd' type='number' min='0' max='100' step='1' "
+        "value='" + str(int(max_cmd_pct)) + "'></label>"
+        "<button type='submit'>Activer la régulation</button></form>"
+        "<p class='sub' id='auto_msg'>" + auto_msg_s + "</p>"
+        "<h2 style='margin-top:14px'>Commande manuelle (débraye le MPC)</h2>"
+        "<form id='form-manual' method='get' action='/cmd'>"
+        "<label>Mode : <select id='mode' name='mode'>" + mode_options_html +
+        "</select></label>"
+        "<label>Consigne : <input id='consigne' name='consigne' type='number' "
+        "min='0' max='100' value='" + str(int(last_sent_setpoint)) + "'> %</label>"
+        "<button type='submit'>Envoyer en manuel</button></form>"
+        "<p class='line'>Commande : <span id='cmd_status'>" + _html_esc(status_s) +
+        "</span></p>"
+        "<p class='line'>Temps depuis la dernière commande : "
+        "<span id='elapsed'>" + elapsed_s + "</span></p>"
+        "</div>"
+    )
+
+    cfg_html = (
+        "<div class='card'><h2>Configuration MPC</h2>"
+        "<form id='form-config' method='get' action='/config' class='grid'>" + cfg_fields_html +
+        "<button type='submit'>Appliquer la configuration MPC</button></form>"
+        "<p class='sub' id='config_msg'>" + config_msg_s + "</p></div>"
+    )
+
+    html = (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<noscript><meta http-equiv='refresh' content='5'></noscript>"
+        "<title>Frisquet-ERS-control</title>"
+        "<link rel='stylesheet' href='/style.css'></head>"
+        "<body><div class='wrap'>"
+        "<h1>Frisquet-ERS-control</h1>"
+        "<p class='clock'>Heure UTC : <span id='utc'>" + now_utc + "</span></p>"
+        + reg_html +
+        "<div class='card'><h2>Environnement intérieur</h2>" + int_html + "</div>"
+        "<div class='card'><h2>Environnement extérieur</h2>" + ext_html + "</div>"
+        + cfg_html +
+        "<div class='card'><h2>Monitoring (6 dernières heures)</h2>"
+        "<canvas id='chart' width='900' height='340'></canvas></div>"
+        "<div class='card'><h2>État</h2>"
+        "<p class='line'>Erreur : <span id='err' class='err'>" + _html_esc(err_s) + "</span></p>"
+        "<p class='line'>Batterie : <span class='val'>OK</span></p></div>"
+        "</div><script src='/app.js'></script></body></html>"
+    )
+    return html
+
+
+def parse_int(value):
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except Exception:
+        try:
+            return int(float(value))
+        except Exception:
+            return None
+
+
+def parse_float(value):
+    if value is None:
+        return None
+    try:
+        return float(value.replace(",", "."))
+    except Exception:
+        return None
+
+
+def parse_query(query):
+    params = {}
+    for item in query.split("&"):
+        if not item:
+            continue
+        if "=" in item:
+            key, value = item.split("=", 1)
+        else:
+            key, value = item, ""
+        params[key] = value
+    return params
+
+
+def apply_mpc_config(query):
+    global mpc, config_msg, next_periodic_ms
+    params = parse_query(query)
+    current = _mpc_values_from_current()
+    new_vals = dict(current)
+    changed = False
+    for field in MPC_FIELD_DEFS:
+        name, label, is_int, default, lo, hi, step = field
+        if name not in params:
+            continue
+        raw = params[name]
+        if is_int:
+            value = parse_int(raw)
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % name
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    name, lo, hi)
+                return False
+            new_vals[name] = int(value)
+        else:
+            value = parse_float(raw)
+            if value is None:
+                config_msg = "Erreur config : %s invalide" % name
+                return False
+            if value < lo or value > hi:
+                config_msg = "Erreur config : %s hors bornes (%s..%s)" % (
+                    name, lo, hi)
+                return False
+            new_vals[name] = float(value)
+        changed = True
+    if not changed:
+        config_msg = "Erreur config : aucun paramètre fourni"
+        return False
+    if new_vals["n_ctrl"] > new_vals["n_pred"]:
+        config_msg = "Erreur config : Nu doit être <= Np"
+        return False
+    try:
+        new_mpc = _build_mpc(new_vals)
+    except Exception as e:
+        config_msg = "Erreur config : %s" % e
+        return False
+    mpc = new_mpc
+    reset_mpc_runtime()
+    config_msg = "Configuration MPC appliquée"
+    save_config()
+    if control_mode == "auto" and not failsafe_active:
+        next_periodic_ms = time.ticks_ms()
+    return True
+
+
+def apply_auto_config(query):
+    global control_mode, auto_setpoint_c, max_cmd_pct
+    global next_periodic_ms, next_auto_ms, last_manual_mode
+    global failsafe_active, auto_msg, pending_group1, pending_group2
+    params = parse_query(query)
+    changed = False
+    raw_sp = params.get("consigne")
+    if raw_sp is None:
+        raw_sp = params.get("setpoint")
+    if raw_sp is not None:
+        value = parse_float(raw_sp)
+        if value is None or value < 5.0 or value > 30.0:
+            auto_msg = "Erreur : consigne intérieure invalide (5..30 °C)"
+            return False
+        auto_setpoint_c = float(value)
+        changed = True
+    raw_max = params.get("max_cmd")
+    if raw_max is None:
+        raw_max = params.get("max")
+    if raw_max is not None:
+        value = parse_int(raw_max)
+        if value is None or value < 0 or value > 100:
+            auto_msg = "Erreur : commande max invalide (0..100 %)"
+            return False
+        max_cmd_pct = int(value)
+        changed = True
+    if not changed:
+        auto_msg = "Erreur : paramètres de régulation manquants"
+        return False
+
+    control_mode = "auto"
+    next_auto_ms = None
+    last_manual_mode = None
+    failsafe_active = False
+    pending_group1 = None
+    pending_group2 = None
+    next_periodic_ms = time.ticks_ms()
+    reset_mpc_runtime()
+    auto_msg = "Régulation activée : consigne %.1f °C, commande max %d %%" % (
+        auto_setpoint_c, max_cmd_pct)
+    save_config()
+    return True
+
+
+def schedule_command(query):
+    global control_mode, manual_mode, manual_setpoint, has_manual_command
+    global pending_group1, pending_group2, cmd_status, next_periodic_ms
+    global next_auto_ms, failsafe_active, mpc_status
+    params = parse_query(query)
+
+    mode = parse_int(params.get("mode"))
+    setpoint = parse_int(params.get("consigne"))
+    if mode not in (0, 3, 4):
+        cmd_status = "Erreur : mode invalide"
+        return False
+    if setpoint is None or setpoint < 0 or setpoint > 100:
+        cmd_status = "Erreur : consigne invalide (0..100)"
+        return False
+
+    control_mode = "manual"
+    manual_mode = mode
+    manual_setpoint = setpoint
+    has_manual_command = True
+    pending_group2 = None
+    pending_group1 = (mode, setpoint, "manual")
+    next_periodic_ms = None
+    next_auto_ms = None
+    failsafe_active = False
+    mpc_status = "Régulation désactivée (manuel %s %d%%)" % (
+        MODE_NAMES[mode], setpoint)
+    cmd_status = "%s %d%% : commande reçue" % (MODE_NAMES[mode], setpoint)
+    save_config()
+    return True
+
+
+def send_ers_group(mode, setpoint):
+    tx = ers_tx.ERSTransmitter()
+    wifi_state = None
+    if ERS_CUT_WIFI_DURING_TX:
+        wifi_state = ers_tx.pause_wifi()
+    try:
+        tx.send_group(mode, setpoint, ERS_BATTERY)
+    finally:
+        tx.close()
+        if ERS_CUT_WIFI_DURING_TX:
+            ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
+
+
+def send_http_redirect(conn):
+    body = b"Commande enregistree"
+    header = (
+        "HTTP/1.1 303 See Other\r\n"
+        "Location: /\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n\r\n" % len(body)
+    )
+    conn.sendall(header.encode("utf-8"))
+    conn.sendall(body)
+
+
+def send_http_data(conn, data, chunk_size=256):
+    """Envoi non bloquant avec reprise : laisse la pile WiFi/lwIP progresser."""
+    conn.setblocking(False)
+    n = len(data)
+    pos = 0
+    deadline = time.ticks_add(time.ticks_ms(), 5000)
+    while pos < n:
+        try:
+            sent = conn.send(data[pos:pos + chunk_size])
+        except OSError:
+            sent = 0
+        if sent and sent > 0:
+            pos += sent
+            deadline = time.ticks_add(time.ticks_ms(), 5000)
+        else:
+            if time.ticks_diff(time.ticks_ms(), deadline) > 0:
+                raise OSError(110)  # ETIMEDOUT
+            time.sleep_ms(10)
+
+
+def handle_http(srv):
+    try:
+        conn, addr = srv.accept()
+    except OSError:
+        return
+    try:
+        conn.settimeout(0.5)
+        request = b""
+        try:
+            request = conn.recv(1024)
+        except Exception:
+            pass
+        if not request:
+            # Connexion de préconnexion (navigateur) sans requête : ne rien envoyer
+            return
+        conn.settimeout(2.0)
+        first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+        parts = first_line.split()
+        path = parts[1] if len(parts) > 1 else "/"
+        if "?" in path:
+            route, query = path.split("?", 1)
+        else:
+            route, query = path, ""
+
+        if route == "/cmd" or route == "/manual":
+            schedule_command(query)
+            send_http_redirect(conn)
+            return
+        if route == "/auto":
+            apply_auto_config(query)
+            send_http_redirect(conn)
+            return
+        if route == "/config":
+            apply_mpc_config(query)
+            send_http_redirect(conn)
+            return
+
+        header_extra = ""
+        cache_control = "no-store"
+        if route == "/style.css" or route == "/app.js":
+            use_gzip = b"gzip" in request.lower()
+            if route == "/style.css":
+                path = "/static/style.css.gz" if use_gzip else "/static/style.css"
+                content_type = "text/css; charset=utf-8"
+            else:
+                path = "/static/app.js.gz" if use_gzip else "/static/app.js"
+                content_type = "application/javascript; charset=utf-8"
+            try:
+                with open(path, "rb") as fh:
+                    body_bytes = fh.read()
+            except Exception:
+                body_bytes = b""
+            if use_gzip:
+                header_extra = "Content-Encoding: gzip\r\n"
+            cache_control = "max-age=300"
+        elif route == "/data":
+            body_bytes = build_data_json().encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        elif route == "/history":
+            part = 0
+            if query:
+                for item in query.split("&"):
+                    if item.startswith("p="):
+                        try:
+                            part = int(item[2:])
+                        except Exception:
+                            part = 0
+            gc.collect()
+            body_bytes = build_history_json(part).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        else:
+            gc.collect()
+            body_bytes = build_page().encode("utf-8")
+            content_type = "text/html; charset=utf-8"
+        header = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: %s\r\n"
+            "Content-Length: %d\r\n"
+            "Cache-Control: %s\r\n"
+            "%s"
+            "Connection: close\r\n\r\n"
+            % (content_type, len(body_bytes), cache_control, header_extra)
+        )
+        response = header.encode("utf-8") + body_bytes
+        send_http_data(conn, response, 512)
+    except Exception as e:
+        print("HTTP ERR", repr(e))
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def start_web_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", HTTP_PORT))
+    srv.listen(2)
+    srv.setblocking(False)
+    return srv
+
+
+def _encode_dns_name(name):
+    out = bytearray()
+    for label in name.split("."):
+        b = label.encode()
+        out.append(len(b))
+        out.extend(b)
+    out.append(0)
+    return bytes(out)
+
+
+def _parse_dns_name(pkt, off):
+    labels = []
+    n = len(pkt)
+    end_off = None
+    jumps = 0
+    while off < n:
+        ln = pkt[off]
+        if ln == 0:
+            off += 1
+            break
+        if (ln & 0xC0) == 0xC0:
+            if off + 1 >= n:
+                return None, off
+            ptr = ((ln & 0x3F) << 8) | pkt[off + 1]
+            if end_off is None:
+                end_off = off + 2
+            off = ptr
+            jumps += 1
+            if jumps > 4:
+                return None, off
+            continue
+        off += 1
+        if off + ln > n:
+            return None, off
+        try:
+            labels.append(pkt[off:off + ln].decode())
+        except Exception:
+            labels.append("")
+        off += ln
+    if end_off is not None:
+        off = end_off
+    return ".".join(labels).lower(), off
+
+
+def build_mdns_response(pkt, ip_bytes, legacy=False):
+    if len(pkt) < 12:
+        return None
+    if pkt[2] & 0x80:  # réponse -> ne pas répondre aux réponses
+        return None
+
+    qid = (pkt[0] << 8) | pkt[1]
+    qdcount = (pkt[4] << 8) | pkt[5]
+    target = (MDNS_HOSTNAME + ".local").lower()
+    off = 12
+    matched = False
+    matched_qclass = 0x0001
+
+    for _ in range(qdcount):
+        name, off = _parse_dns_name(pkt, off)
+        if name is None or off + 4 > len(pkt):
+            break
+        qtype = (pkt[off] << 8) | pkt[off + 1]
+        qclass = (pkt[off + 2] << 8) | pkt[off + 3]
+        off += 4
+        if qtype == 1 and name == target:  # A record
+            matched = True
+            matched_qclass = qclass
+            break
+
+    if not matched:
+        return None
+
+    qname = _encode_dns_name(target)
+    if legacy:
+        # Réponse unicast legacy : question reprise, ID repris
+        header = struct.pack(">HHHHHH", qid, 0x8400, 1, 1, 0, 0)
+        question = qname + struct.pack(">HH", 1, matched_qclass)
+        answer_name = b"\xc0\x0c"
+    else:
+        # Réponse mDNS multicast (RFC 6762) : QDCOUNT=0, nom complet
+        header = struct.pack(">HHHHHH", 0, 0x8400, 0, 1, 0, 0)
+        question = b""
+        answer_name = qname
+
+    answer = (
+        answer_name
+        + b"\x00\x01"
+        + b"\x80\x01"
+        + struct.pack(">IH", MDNS_TTL, 4)
+        + ip_bytes
+    )
+    return header + question + answer
+
+
+def start_mdns(ip_str):
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except Exception:
+            pass
+        sock.bind(("0.0.0.0", MDNS_PORT))
+
+        group = bytes([224, 0, 0, 251])
+        parts = [int(x) for x in ip_str.split(".")]
+        iface = bytes(parts)
+        proto = getattr(socket, "IPPROTO_IP", 0)
+        opt = getattr(socket, "IP_ADD_MEMBERSHIP", 35)
+        sock.setsockopt(proto, opt, group + iface)
+
+        # mDNS exige un TTL multicast de 255 (Avahi ignore les paquets TTL=1)
+        ttl_opt = getattr(socket, "IP_MULTICAST_TTL", 33)
+        try:
+            sock.setsockopt(proto, ttl_opt, 255)
+        except Exception:
+            version = getattr(socket, "IP_MULTICAST_TTL", 33)
+            sock.setsockopt(proto, version, bytes([255]))
+
+        sock.setblocking(False)
+        print("MDNS OK http://%s.local/" % MDNS_HOSTNAME)
+        return sock
+    except Exception as e:
+        print("MDNS ERR", e)
+        return None
+
+
+def handle_mdns(mdns_sock, ip_bytes):
+    if mdns_sock is None:
+        return
+    try:
+        pkt, addr = mdns_sock.recvfrom(512)
+    except OSError:
+        return
+
+    port = addr[1]
+    resp = build_mdns_response(pkt, ip_bytes, legacy=(port != MDNS_PORT))
+    if resp is None:
+        return
+
+    if port != MDNS_PORT:
+        try:
+            mdns_sock.sendto(resp, addr)
+        except Exception:
+            pass
+        return
+
+    # Requête mDNS depuis le port 5353 : réponse multicast + unicast
+    # (utile pour les requêtes QU/Avahi).
+    try:
+        mdns_sock.sendto(resp, (MDNS_ADDR, MDNS_PORT))
+    except Exception:
+        pass
+    try:
+        mdns_sock.sendto(resp, addr)
+    except Exception:
+        pass
+
+
+def main():
+    global valid_count, last_temp, last_hum, last_press, last_error
+    global last_read_utc, ntp_synced
+    global cmd_status, pending_group1, pending_group2, last_sent_setpoint
+    global last_sent_mode, last_cmd_start_ms, last_manual_mode
+    global last_manual_setpoint, next_auto_ms, next_periodic_ms
+    global mqtt_event_pending, active_cmd_pct, active_cmd_mode
+    global mpc_status, last_auto_pct, last_auto_model, failsafe_active
+    global boot_ms
+
+    if not config_loaded:
+        load_config()
+    boot_ms = time.ticks_ms()
+    reset_mpc_runtime()
+
+    next_periodic_ms = None
+    next_auto_ms = None
+    failsafe_active = False
+    if control_mode == "auto":
+        mpc_status = "en attente"
+        next_periodic_ms = time.ticks_ms()
+    else:
+        if has_manual_command:
+            last_manual_mode = manual_mode
+            last_manual_setpoint = manual_setpoint
+            pending_group1 = (manual_mode, manual_setpoint, "manual")
+            cmd_status = "%s %d%% : reprise manuelle" % (
+                MODE_NAMES[manual_mode], manual_setpoint)
+        mpc_status = "Régulation désactivée (manuel)"
+
+    # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
+    tx_off = Pin(5, Pin.OUT, value=0)
+    led = Pin(LED_PIN, Pin.OUT, value=LED_OFF)
+
+    sta = connect_wifi()
+    srv = start_web_server()
+    station_ip = sta.ifconfig()[0] if sta.isconnected() else None
+    mdns_sock = None
+    if USE_CUSTOM_MDNS and station_ip is not None and station_ip != "0.0.0.0":
+        mdns_sock = start_mdns(station_ip)
+
+    if sta.isconnected() and sync_ntp():
+        ntp_synced = True
+        print("NTP OK", utc_now_str())
+    next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000 if ntp_synced else 10000)
+
+    mqtt_client = None
+    next_mqtt_ms = time.ticks_ms()
+    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+    led_off_ms = None
+    next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+    next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
+    next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
+
+    while True:
+        now_ms = time.ticks_ms()
+
+        # Serveur web non bloquant
+        handle_http(srv)
+        if mdns_sock is not None:
+            handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
+
+        # Client MQTT : capteurs intérieur et extérieur
+        if mqtt_client is None:
+            if sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_mqtt_ms) >= 0:
+                try:
+                    client = MQTTClient(
+                        MQTT_CLIENT_ID, MQTT_HOST,
+                        port=MQTT_PORT, keepalive=MQTT_KEEPALIVE)
+                    client.set_callback(on_mqtt_message)
+                    client.connect(timeout=3)
+                    client.subscribe(MQTT_TOPIC_BYTES)
+                    client.subscribe(MQTT_TOPIC_WIND_BYTES)
+                    mqtt_client = client
+                    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+                    if last_temp is None:
+                        last_error = "en attente MQTT"
+                    else:
+                        last_error = None
+                    print("MQTT OK", MQTT_HOST, MQTT_TOPIC, MQTT_TOPIC_WIND)
+                except Exception as e:
+                    mqtt_client = None
+                    last_error = "MQTT: %s" % e
+                    print("MQTT ERR", e)
+                    next_mqtt_ms = time.ticks_add(time.ticks_ms(), MQTT_RECONNECT_MS)
+        else:
+            try:
+                if not sta.isconnected():
+                    raise OSError("WiFi down")
+                mqtt_client.check_msg()
+                if time.ticks_diff(time.ticks_ms(), next_mqtt_ping_ms) >= 0:
+                    mqtt_client.ping()
+                    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+            except Exception as e:
+                print("MQTT LOST", e)
+                try:
+                    mqtt_client.disconnect()
+                except Exception:
+                    pass
+                mqtt_client = None
+                last_error = "MQTT déconnecté"
+                next_mqtt_ms = time.ticks_add(time.ticks_ms(), MQTT_RECONNECT_MS)
+
+        if mqtt_event_pending:
+            mqtt_event_pending = False
+            led.value(LED_ON)
+            led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
+
+        # --- Régulation automatique / manuelle ---
+        now_ctrl = time.ticks_ms()
+        if control_mode == "auto":
+            ok_in = indoor_sensor_ok(now_ctrl)
+            lost_in = indoor_sensor_lost(now_ctrl)
+            if not ok_in and lost_in and not failsafe_active:
+                failsafe_active = True
+                pending_group2 = None
+                pending_group1 = (4, 0, "failsafe")
+                next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
+                mpc_status = "Capteur intérieur perdu : HORS GEL 0 %"
+                print("CTRL INDOOR LOST -> HORS GEL 0%")
+            elif ok_in and failsafe_active:
+                failsafe_active = False
+                reset_mpc_runtime()
+                mpc_status = "Capteur intérieur revenu : reprise MPC"
+                next_periodic_ms = now_ctrl
+                print("CTRL INDOOR OK -> MPC")
+            if ok_in and mpc_status == "en attente capteur intérieur":
+                next_periodic_ms = now_ctrl
+
+            if (next_periodic_ms is not None and pending_group1 is None and
+                    pending_group2 is None and
+                    time.ticks_diff(now_ctrl, next_periodic_ms) >= 0):
+                if not ok_in:
+                    if lost_in:
+                        failsafe_active = True
+                        pending_group1 = (4, 0, "failsafe")
+                        next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
+                        mpc_status = "Capteur intérieur perdu : HORS GEL 0 %"
+                    else:
+                        mpc_status = "en attente capteur intérieur"
+                        next_periodic_ms = time.ticks_add(now_ctrl, 30000)
+                else:
+                    text_arg = ext_temp if outdoor_sensor_ok(now_ctrl) else None
+                    u_prev = active_cmd_pct
+                    if u_prev is None:
+                        u_prev = last_sent_setpoint
+                    try:
+                        u_raw, model = mpc.compute(
+                            last_temp, text_arg, auto_setpoint_c, max_cmd_pct,
+                            u_prev)
+                        u_int = int(round(u_raw))
+                        if u_int < 0:
+                            u_int = 0
+                        max_i = int(max_cmd_pct)
+                        if u_int > max_i:
+                            u_int = max_i
+                        if u_int > 100:
+                            u_int = 100
+                        last_auto_pct = u_int
+                        last_auto_model = model
+                        if model == "reduced":
+                            mpc_status = "MPC Tint seul : %.1f -> %d %%" % (
+                                float(last_temp), u_int)
+                        else:
+                            mpc_status = "MPC complet : %.1f -> %d %%" % (
+                                float(last_temp), u_int)
+                        pending_group1 = (0, u_int, "mpc")
+                    except Exception as e:
+                        mpc_status = "Erreur MPC : %s" % e
+                        print("MPC ERR", repr(e))
+                        pending_group1 = (4, 0, "failsafe")
+                        failsafe_active = True
+                    next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
+        else:
+            # Mode manuel : auto-répétition de la dernière commande manuelle
+            if (last_manual_mode is not None and pending_group1 is None and
+                    pending_group2 is None and next_auto_ms is not None and
+                    time.ticks_diff(now_ctrl, next_auto_ms) >= 0):
+                pending_group1 = (last_manual_mode, last_manual_setpoint, "repeat")
+                next_auto_ms = time.ticks_add(next_auto_ms, AUTO_REPEAT_PERIOD_MS)
+                if time.ticks_diff(now_ctrl, next_auto_ms) >= 0:
+                    next_auto_ms = time.ticks_add(now_ctrl, AUTO_REPEAT_PERIOD_MS)
+
+        # Commande ERS : groupe 1 puis groupe 2 30 s plus tard, sans bloquer
+        # le serveur web pendant l'attente.
+        if pending_group1 is not None:
+            mode, setpoint, source = pending_group1
+            pending_group1 = None
+            last_sent_setpoint = setpoint
+            last_sent_mode = mode
+            active_cmd_pct = setpoint
+            active_cmd_mode = mode
+            if (source in ("mpc", "failsafe") and control_mode == "auto" and
+                    last_temp is not None):
+                try:
+                    mpc.record_water_command(setpoint, last_temp)
+                except Exception as e:
+                    print("MPC REC ERR", repr(e))
+            cmd_start_ms = time.ticks_ms()
+            last_cmd_start_ms = cmd_start_ms
+            if source == "manual":
+                last_manual_mode = mode
+                last_manual_setpoint = setpoint
+                next_auto_ms = time.ticks_add(cmd_start_ms, AUTO_REPEAT_PERIOD_MS)
+                cmd_status = "%s %d%% : groupe 1/2 envoyé" % (
+                    MODE_NAMES[mode], setpoint)
+                print("ERS MANUAL GROUP1 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
+            elif source == "repeat":
+                cmd_status = "%s %d%% (répétition) : groupe 1/2 envoyé" % (
+                    MODE_NAMES[mode], setpoint)
+                print("ERS REPEAT GROUP1 mode=%d setpoint=%d battery=%d" % (
+                    mode, setpoint, ERS_BATTERY))
+            elif source == "mpc":
+                cmd_status = "Auto ECO %d%% : groupe 1/2 envoyé" % setpoint
+                print("ERS AUTO GROUP1 mode=0 setpoint=%d battery=%d" % (
+                    setpoint, ERS_BATTERY))
+            else:
+                cmd_status = "Auto HORS GEL 0% : groupe 1/2 envoyé"
+                print("ERS FAILSAFE GROUP1 mode=4 setpoint=0 battery=%d" % (
+                    ERS_BATTERY))
+            cmd_start_us = time.ticks_us()
+            send_ers_group(mode, setpoint)
+            if ERS_CUT_WIFI_DURING_TX:
+                next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+            pending_group2 = (
+                mode,
+                setpoint,
+                time.ticks_add(cmd_start_us, ERS_COMMAND_INTERVAL_US),
+                source,
+            )
+
+        if pending_group2 is not None:
+            mode, setpoint, deadline_us, source = pending_group2
+            if time.ticks_diff(time.ticks_us(), deadline_us) >= 0:
+                pending_group2 = None
+                send_ers_group(mode, setpoint)
+                if ERS_CUT_WIFI_DURING_TX:
+                    next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+                if source == "manual":
+                    cmd_status = "%s %d%% : envoyé (2 groupes)" % (
+                        MODE_NAMES[mode], setpoint)
+                    print("ERS MANUAL GROUP2 mode=%d setpoint=%d battery=%d" % (
+                        mode, setpoint, ERS_BATTERY))
+                elif source == "repeat":
+                    cmd_status = "%s %d%% (répétition) : envoyé (2 groupes)" % (
+                        MODE_NAMES[mode], setpoint)
+                    print("ERS REPEAT GROUP2 mode=%d setpoint=%d battery=%d" % (
+                        mode, setpoint, ERS_BATTERY))
+                elif source == "mpc":
+                    cmd_status = "Auto ECO %d%% : envoyé (2 groupes)" % setpoint
+                    print("ERS AUTO GROUP2 mode=0 setpoint=%d battery=%d" % (
+                        setpoint, ERS_BATTERY))
+                else:
+                    cmd_status = "Auto HORS GEL 0% : envoyé (2 groupes)"
+                    print("ERS FAILSAFE GROUP2 mode=4 setpoint=0 battery=%d" % (
+                        ERS_BATTERY))
+
+        # Extinction de la LED après 200 ms
+        if led_off_ms is not None and time.ticks_diff(time.ticks_ms(), led_off_ms) >= 0:
+            led.value(LED_OFF)
+            led_off_ms = None
+
+        # Échantillonnage de l'historique graphique toutes les 30 s
+        if time.ticks_diff(time.ticks_ms(), next_history_ms) >= 0:
+            sample_ms = time.ticks_ms()
+            next_history_ms = time.ticks_add(next_history_ms, HISTORY_SAMPLE_MS)
+            if time.ticks_diff(sample_ms, next_history_ms) >= 0:
+                next_history_ms = time.ticks_add(sample_ms, HISTORY_SAMPLE_MS)
+            record_history_sample(sample_ms)
+
+        # Collecte mémoire périodique (serveur web + MQTT + historique)
+        if time.ticks_diff(time.ticks_ms(), next_gc_ms) >= 0:
+            gc.collect()
+            next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
+
+        # Reconnexion WiFi périodique si nécessaire
+        if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
+            print("WIFI reconnect...")
+            sta.disconnect()
+            sta.connect(WIFI_SSID, WIFI_PASSWORD)
+            next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        if sta.isconnected():
+            new_ip = sta.ifconfig()[0]
+            if new_ip != "0.0.0.0" and new_ip != station_ip:
+                station_ip = new_ip
+                if USE_CUSTOM_MDNS and mdns_sock is None:
+                    mdns_sock = start_mdns(station_ip)
+            if time.ticks_diff(time.ticks_ms(), next_ntp_ms) >= 0:
+                if sync_ntp():
+                    if not ntp_synced:
+                        print("NTP OK", utc_now_str())
+                    ntp_synced = True
+                    next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000)
+                else:
+                    next_ntp_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        time.sleep_ms(5)
+
+
+def run_app():
+    """Relance automatiquement l'application en cas d'erreur non gérée."""
+    import sys
+    while True:
+        try:
+            main()
+        except Exception as e:
+            print("APP CRASH", repr(e))
+            try:
+                sys.print_exception(e)
+            except Exception:
+                pass
+            try:
+                with open("/error.log", "w") as f:
+                    f.write(repr(e))
+                    f.write("\n")
+                    try:
+                        sys.print_exception(e, f)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            time.sleep_ms(500)
+            try:
+                import machine
+                machine.reset()
+            except Exception:
+                time.sleep(2)
+
+
+run_app()

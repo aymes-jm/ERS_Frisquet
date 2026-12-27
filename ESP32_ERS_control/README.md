@@ -1,0 +1,138 @@
+# Frisquet-ERS-control — régulation MPC embarquée sur ESP32
+
+Nouveau firmware MicroPython pour ESP32 qui pilote la chaudière Frisquet via
+l'émetteur ERS 433 MHz et régule automatiquement la température intérieure avec
+une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
+
+## Fichiers
+
+- `app.py` — orchestrateur : WiFi, MQTT, NTP, mDNS, serveur web, historique
+  6 h, régulation automatique et commande manuelle, envoi ERS.
+- `control.py` — contrôleur MPC autonome (MicroPython) : modèle thermique,
+  optimisation bornée par descente par coordonnées, fenêtre de prédiction
+  commandable `t+d … t+d+Np-1`, mode complet et repli sur `Tint` seul.
+- `ers_tx.py` — émetteur ERS RMT GPIO5 (16 octets, ID `0x759F`, demi-bit
+  825 µs), groupes de 3 trames espacées de 250 ms.
+- `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
+- `static/style.css`, `static/app.js` (+ `.gz`) — page web et graphique 6 h.
+- `main.py` — lanceur `import app`.
+- `flash_micropython.sh` — flash MicroPython ESP32 et copie des fichiers
+  (dont `control.py` et `config.json` par défaut créé à l'exécution).
+
+## Matériel et réseau
+
+| Élément | Valeur |
+|---|---|
+| WiFi station | `DOMOTIC` / `Hello!?123` |
+| MQTT | `192.168.1.7:1883` |
+| Capteur intérieur `Tint` | `tele/LAMPESALON/SENSOR`, échantillonnage capteur ~30 s |
+| Capteur extérieur `Text` | `tele/WIND/SENSOR` |
+| LED | GPIO22 active LOW, allumée 200 ms à chaque mesure valide |
+| Émetteur ERS | GPIO5 |
+| mDNS / page | `http://frisquet-ers-control.local/` — titre `Frisquet-ERS-control` |
+
+## Régulation automatique (MPC)
+
+La consigne automatique est une **température intérieure demandée (°C)**
+(paramétrable sur la page, bornes 5–30 °C). Toutes les 10 minutes, le MPC
+calcule une commande en % bornée entre `0` et la **commande maximale** (`max_cmd`)
+et l'envoie en mode **ECO (0)**. Commande logique = 2 groupes ERS espacés de
+30 s, chaque groupe = 3 trames ERS espacées de 250 ms. Seule cette commande
+logique est comptée comme une décision ; l'auto-répétition manuelle suit la
+même période de 10 min.
+
+Le modèle embarqué reprend celui de `control_simulation/` :
+
+```text
+dx_h/dt = (T_eau - x_h) / tau_chauffage       (2 h par défaut)
+dx_o/dt = (Text  - x_o) / tau_extérieur       (18 h par défaut)
+Tint    = K_h * x_h + K_o * x_o               (0,35 / 0,65 par défaut)
+T_eau   = (u + 41) / 1,9 si u > 0, avec plancher T_eau >= Tint
+T_eau   = Tint             si u = 0 (chauffage coupé, sans état supplémentaire)
+```
+
+Les mesures `Tint`/`Text` sont quantifiées à 0,1 °C. L'optimisation minimise les
+poids normalisés de prédiction (`pred_weight_base`, `pred_weight_gain`), de
+commande (`cmd_weight_base`, `cmd_weight_gain`) et de niveau (`level_weight`),
+avec `N_p`, `N_u`, retard `d = delay_samples` et contrainte `1 <= N_u <= N_p`.
+
+### Pertes de capteurs
+
+- **Perte `Text`** (aucune mesure extérieure valide depuis `OUTDOOR_STALE_MS`
+  = 5 min) : le MPC bascule en modèle réduit utilisant uniquement `Tint`
+  (`x_h` observé par le modèle chauffage, perturbation `d = Tint - K_h*x_h`
+  maintenue sur l'horizon). Aucune valeur `Text` n'est utilisée.
+- **Perte `Tint`** (aucune mesure intérieure valide depuis `INDOOR_STALE_MS`
+  = 3 min ; grâce de 3 min au démarrage) : arrêt du MPC et envoi immédiat puis
+  périodique (toutes les 10 min) de **HORS GEL (4), consigne 0 %**.
+  Au retour de `Tint`, le MPC reprend immédiatement.
+
+### Débrayage manuel et redémarrage
+
+- Le formulaire manuel (`/cmd`) envoie le mode choisi (`0` ECO, `3` CONFORT,
+  `4` HORS GEL) et la consigne 0–100 %, désactive le MPC et active
+  l'auto-répétition de cette commande toutes les 10 min.
+- Le formulaire automatique (`/auto`) réactive explicitement la régulation MPC
+  après un passage manuel (consigne °C + commande max %).
+- La configuration est persistée dans `/config.json` (mode, consignes,
+  paramètres MPC). Au redémarrage : en mode automatique la régulation reprend
+  dès que `Tint` est disponible (ou HORS GEL 0 % si le capteur reste absent) ;
+  en mode manuel la dernière commande manuelle est réémise puis répétée toutes
+  les 10 min.
+
+## Paramètres MPC réglables
+
+Modifiables depuis la page (`/config`) et persistés dans `/config.json`, avec
+bornes de validation :
+
+| Paramètre | Défaut | Bornes |
+|---|---:|---|
+| `n_pred` (`Np`) | 12 | 1–48 |
+| `n_ctrl` (`Nu`) | 6 | 1–24 et `Nu <= Np` |
+| `delay_samples` (`d`) | 0 | 0–24 |
+| `tau_heating_h` | 2,0 | 0,5–12 |
+| `tau_outdoor_h` | 18,0 | 4–72 |
+| `gain_heating` | 0,35 | 0,05–0,95 |
+| `gain_outdoor` | 0,65 | 0,05–0,95 |
+| `pred_weight_base` | 1,35 | 1,0–3,0 |
+| `pred_weight_gain` | 75,0 | 1–500 |
+| `cmd_weight_base` | 0,80 | 0,3–1,0 |
+| `cmd_weight_gain` | 0,075 | 0,001–5 |
+| `level_weight` | 0,005 | 0–0,5 |
+
+Les constantes matérielles, le protocole ERS, les temporisations de sécurité,
+le pas de temps (10 min), la quantification (0,1 °C), la calibration
+actionneur et les tailles maximales des buffers (48 pas de prédiction, 24 pas
+de commande, 24 pas de retard) sont figés dans le code.
+
+## Page web et API
+
+- `/` : page `Frisquet-ERS-control` — état capteurs/MPC, formulaires auto,
+  manuel et configuration MPC, monitoring 6 h.
+- `/auto?consigne=18.0&max_cmd=100` : active la régulation automatique.
+- `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC).
+- `/config?<paramètres MPC>` : met à jour la configuration MPC.
+- `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
+  `Tchauffage` estimé).
+- `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
+  ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
+  `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
+  à 0 %.
+- `/style.css`, `/app.js` (et `.gz`) : ressources statiques compressées.
+
+## Flash
+
+```bash
+./ESP32_ERS_control/flash_micropython.sh /dev/ttyUSB0
+```
+
+Le script flashe MicroPython v1.29.0 puis copie `app.py`, `control.py`,
+`ers_tx.py`, `main.py`, `umqtt/` et `static/`.
+
+## Tests hors matériel
+
+La logique Python peut être testée sur PC avec des modules `machine`,
+`network`, `ntptime` et `ers_tx` simulés : calcul MPC (modes complet/réduit,
+bornes, retard), construction des JSON/page, persistance `/config.json`,
+péremption capteurs, envoi HORS GEL 0 % à la perte de `Tint`, reprise MPC,
+periodicité 10 min et auto-répétition manuelle.
