@@ -14,10 +14,13 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `ers_tx.py` — émetteur ERS RMT GPIO5 (16 octets, ID `0x759F`, demi-bit
   825 µs), groupes de 3 trames espacées de 250 ms.
 - `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
-- `static/style.css`, `static/app.js` (+ `.gz`) — page web et graphique 6 h.
-- `main.py` — lanceur `import app`.
-- `flash_micropython.sh` — flash MicroPython ESP32 et copie des fichiers
-  (dont `control.py` et `config.json` par défaut créé à l'exécution).
+- `static/index.html`, `static/style.css`, `static/app.js` (+ `.gz`) — page
+  web statique `Frisquet-ERS-control` (remplie via `/data`) et graphique 6 h.
+- `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
+  (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
+- `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
+  `app.py`, `control.py`, `ers_tx.py` et copie des fichiers
+  (`config.json` par défaut est créé à l'exécution).
 
 ## Matériel et réseau
 
@@ -107,8 +110,10 @@ de commande, 24 pas de retard) sont figés dans le code.
 
 ## Page web et API
 
-- `/` : page `Frisquet-ERS-control` — état capteurs/MPC, formulaires auto,
-  manuel et configuration MPC, monitoring 6 h.
+- `/` : page `Frisquet-ERS-control` — squelette HTML statique
+  `static/index.html` ; l'état capteurs/MPC, les formulaires auto, manuel et
+  configuration MPC ainsi que le monitoring 6 h sont remplis par `app.js`
+  depuis `/data` et `/history`.
 - `/auto?consigne=18.0&max_cmd=100` : active la régulation automatique.
 - `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC).
 - `/config?<paramètres MPC>` : met à jour la configuration MPC.
@@ -126,8 +131,10 @@ de commande, 24 pas de retard) sont figés dans le code.
 ./ESP32_ERS_control/flash_micropython.sh /dev/ttyUSB0
 ```
 
-Le script flashe MicroPython v1.29.0 puis copie `app.py`, `control.py`,
-`ers_tx.py`, `main.py`, `umqtt/` et `static/`.
+Le script efface la flash, flashe MicroPython v1.29.0, compile `app.py`,
+`control.py` et `ers_tx.py` en `.mpy` avec `mpy-cross` (`-O3
+-X no-source-lines`, requis pour la RAM de l'ESP32), puis copie les `.mpy`,
+`main.py`, `wifi_boot.py`, `umqtt/` et `static/`.
 
 ## Tests hors matériel
 

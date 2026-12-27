@@ -29,6 +29,10 @@ function refreshData(){
     if(!dirty.auto){setInput('auto_setpoint',Number(d.auto_setpoint).toFixed(1),'auto');setInput('max_cmd',d.max_cmd,'auto');}
     setSelect('mode',d.last_sent_mode,'manual');
     setInput('consigne',d.last_sent_setpoint,'manual');
+    if(d.mpc_params){
+      var ck=['n_pred','n_ctrl','delay_samples','tau_heating_h','tau_outdoor_h','gain_heating','gain_outdoor','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight'];
+      for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
+    }
   }).catch(function(){}).then(function(){if(timer){clearTimeout(timer);}setTimeout(refreshData,2000);});
 }
 refreshData();

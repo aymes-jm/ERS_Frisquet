@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<noscript><meta http-equiv="refresh" content="5"></noscript>
+<title>Frisquet-ERS-control</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+<h1>Frisquet-ERS-control</h1>
+<p class="clock">Heure UTC : <span id="utc">--</span></p>
+
+<div class="card">
+<h2>Régulation MPC</h2>
+<p class="line">Mode : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
+<p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
+<p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
+<h2 style="margin-top:14px">Consigne automatique</h2>
+<form id="form-auto" method="get" action="/auto">
+<label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
+<label>Commande max (%) : <input id="max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
+<button type="submit">Activer la régulation</button>
+</form>
+<p class="sub" id="auto_msg">--</p>
+<h2 style="margin-top:14px">Commande manuelle (débraye le MPC)</h2>
+<form id="form-manual" method="get" action="/cmd">
+<label>Mode : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<label>Consigne : <input id="consigne" name="consigne" type="number" min="0" max="100" value="0"> %</label>
+<button type="submit">Envoyer en manuel</button>
+</form>
+<p class="line">Commande : <span id="cmd_status">Aucune commande</span></p>
+<p class="line">Temps depuis la dernière commande : <span id="elapsed">--</span></p>
+</div>
+
+<div class="card">
+<h2>Environnement intérieur</h2>
+<p class="line">Intérieur : Température : <span class="val" id="int_temp">--</span> °C | Humidité : <span class="val" id="int_hum">--</span> % | Pression : <span class="val" id="int_press">--</span> hPa</p>
+<p class="sub">Lectures valides : <span id="valid_count">0</span> | Dernière lecture UTC : <span id="last_read_utc">--</span></p>
+</div>
+
+<div class="card">
+<h2>Environnement extérieur</h2>
+<p class="line">Extérieur : Température : <span class="val" id="ext_temp">--</span> <span id="ext_unit">°C</span> | Humidité : <span class="val" id="ext_hum">--</span> %</p>
+<p class="line">Vent : actuel <span class="val" id="wind_act">--</span> <span id="wind_unit">m/s</span> | moyen <span class="val" id="wind_avg">--</span> | rafale <span class="val" id="wind_max">--</span> | direction <span class="val" id="wind_dir">--</span></p>
+<p class="sub">Dernière lecture extérieure UTC : <span id="ext_last_utc">--</span></p>
+</div>
+
+<div class="card">
+<h2>Configuration MPC</h2>
+<form id="form-config" method="get" action="/config" class="grid">
+<label>Horizon prédiction Np (pas) : <input id="cfg_n_pred" name="n_pred" type="number" min="1" max="48" step="1" value="12"></label>
+<label>Horizon commande Nu (pas) : <input id="cfg_n_ctrl" name="n_ctrl" type="number" min="1" max="24" step="1" value="6"></label>
+<label>Retard d (pas) : <input id="cfg_delay_samples" name="delay_samples" type="number" min="0" max="24" step="1" value="0"></label>
+<label>Constante chauffage (h) : <input id="cfg_tau_heating_h" name="tau_heating_h" type="number" min="0.5" max="12.0" step="0.1" value="2.0"></label>
+<label>Constante extérieur (h) : <input id="cfg_tau_outdoor_h" name="tau_outdoor_h" type="number" min="4.0" max="72.0" step="0.5" value="18.0"></label>
+<label>Gain K_h : <input id="cfg_gain_heating" name="gain_heating" type="number" min="0.05" max="0.95" step="0.01" value="0.35"></label>
+<label>Gain K_o : <input id="cfg_gain_outdoor" name="gain_outdoor" type="number" min="0.05" max="0.95" step="0.01" value="0.65"></label>
+<label>Base poids prédiction : <input id="cfg_pred_weight_base" name="pred_weight_base" type="number" min="1.0" max="3.0" step="0.01" value="1.35"></label>
+<label>Gain poids prédiction : <input id="cfg_pred_weight_gain" name="pred_weight_gain" type="number" min="1.0" max="500.0" step="1.0" value="75.0"></label>
+<label>Base poids commande : <input id="cfg_cmd_weight_base" name="cmd_weight_base" type="number" min="0.3" max="1.0" step="0.01" value="0.8"></label>
+<label>Gain poids commande : <input id="cfg_cmd_weight_gain" name="cmd_weight_gain" type="number" min="0.001" max="5.0" step="0.001" value="0.075"></label>
+<label>Poids niveau commande : <input id="cfg_level_weight" name="level_weight" type="number" min="0.0" max="0.5" step="0.001" value="0.005"></label>
+<button type="submit">Appliquer la configuration MPC</button>
+</form>
+<p class="sub" id="config_msg">--</p>
+</div>
+
+<div class="card">
+<h2>Monitoring (6 dernières heures)</h2>
+<canvas id="chart" width="900" height="340"></canvas>
+</div>
+
+<div class="card">
+<h2>État</h2>
+<p class="line">Erreur : <span id="err" class="err">Aucune</span></p>
+<p class="line">Batterie : <span class="val">OK</span></p>
+</div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

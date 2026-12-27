@@ -10,6 +10,14 @@ MPREMOTE="mpremote"
 if [ -x "$SCRIPT_DIR/../.venv/bin/mpremote" ]; then
   MPREMOTE="$SCRIPT_DIR/../.venv/bin/mpremote"
 fi
+MPY_CROSS="mpy-cross"
+if [ -x "$SCRIPT_DIR/../.venv/bin/mpy-cross" ]; then
+  MPY_CROSS="$SCRIPT_DIR/../.venv/bin/mpy-cross"
+fi
+if ! command -v "$MPY_CROSS" >/dev/null 2>&1 && [ ! -x "$MPY_CROSS" ]; then
+  echo "Erreur : mpy-cross introuvable (installez mpy-cross ou activez .venv)." >&2
+  exit 1
+fi
 
 PORT="${1:-}"
 if [ -z "$PORT" ]; then
@@ -38,11 +46,21 @@ echo "Écriture de MicroPython (offset 0x1000)..."
 esptool --port "$PORT" --chip esp32 --baud 460800 write-flash 0x1000 "$FW"
 
 sleep 2
-echo "Copie de app.py, control.py, ers_tx.py, main.py et umqtt..."
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/app.py" :app.py
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/control.py" :control.py
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/ers_tx.py" :ers_tx.py
+
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+echo "Compilation des modules en .mpy..."
+for mod in app control ers_tx; do
+  "$MPY_CROSS" -O3 -X no-source-lines -s "$mod.py" \
+    -o "$BUILD_DIR/$mod.mpy" "$SCRIPT_DIR/$mod.py"
+done
+
+echo "Copie de app.mpy, control.mpy, ers_tx.mpy, main.py, wifi_boot.py, umqtt et static..."
+"$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/app.mpy" :app.mpy
+"$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/control.mpy" :control.mpy
+"$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/ers_tx.mpy" :ers_tx.mpy
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/wifi_boot.py" :wifi_boot.py
 "$MPREMOTE" connect "$PORT" fs mkdir :umqtt || true
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/__init__.py" :umqtt/__init__.py
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/simple.py" :umqtt/simple.py
@@ -51,5 +69,7 @@ echo "Copie de app.py, control.py, ers_tx.py, main.py et umqtt..."
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/style.css.gz" :static/style.css.gz
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js" :static/app.js
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js.gz" :static/app.js.gz
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/index.html" :static/index.html
+"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/index.html.gz" :static/index.html.gz
 "$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

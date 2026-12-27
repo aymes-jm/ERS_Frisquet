@@ -17,7 +17,6 @@ import ntptime
 import socket
 import time
 import ers_tx
-from control import MPCController
 from umqtt.simple import MQTTClient
 
 try:
@@ -155,18 +154,20 @@ next_auto_ms = None      # auto-répétition manuelle (10 min)
 last_manual_mode = None  # dernière commande manuelle (pour l'auto-répétition)
 last_manual_setpoint = 0
 mpc_status = "en attente"
-mpc = MPCController()
+MPCController = None
+mpc = None
 active_cmd_pct = None    # dernière commande logique appliquée (%) ou None
 active_cmd_mode = None
 last_auto_pct = None
 last_auto_model = None
 
 # Historique circulaire 6 h (30 s) : Tint, Text, commande %, Tchauffage
-history_t = array.array('i', [0] * HISTORY_MAX_SAMPLES)
-history_in = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
-history_out = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
-history_cmd = array.array('h', [CMD_SENTINEL] * HISTORY_MAX_SAMPLES)
-history_tw = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+# (alloué après l'initialisation WiFi pour préserver la mémoire du driver)
+history_t = None
+history_in = None
+history_out = None
+history_cmd = None
+history_tw = None
 history_head = 0
 history_count = 0
 
@@ -468,6 +469,25 @@ def record_history_sample(now_ms):
         history_count += 1
 
 
+def init_runtime():
+    """Charge le MPC et alloue l'historique après l'init WiFi."""
+    global MPCController, mpc, history_t, history_in, history_out
+    global history_cmd, history_tw, history_head, history_count
+    if MPCController is None:
+        from control import MPCController as _MPC
+        MPCController = _MPC
+    if mpc is None:
+        mpc = MPCController()
+    if history_t is None:
+        history_t = array.array('i', [0] * HISTORY_MAX_SAMPLES)
+        history_in = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+        history_out = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+        history_cmd = array.array('h', [CMD_SENTINEL] * HISTORY_MAX_SAMPLES)
+        history_tw = array.array('h', [TEMP_SENTINEL] * HISTORY_MAX_SAMPLES)
+        history_head = 0
+        history_count = 0
+
+
 def reset_mpc_runtime():
     """Réinitialise l'observateur MPC et la ligne de retard d'eau."""
     global mpc_status
@@ -668,13 +688,6 @@ def _model_text(model):
     return str(model)
 
 
-def _html_esc(value):
-    s = str(value)
-    s = s.replace("&", "&amp;").replace("<", "&lt;")
-    s = s.replace(">", "&gt;").replace('"', "&quot;")
-    return s
-
-
 def _json_str(value):
     s = str(value)
     s = s.replace("\\", "\\\\").replace('"', '\\"')
@@ -703,6 +716,19 @@ def build_data_json():
     model = last_auto_model if last_auto_model is not None else mpc.last_model
     indoor_s = "true" if indoor_ok else "false"
     outdoor_s = "true" if outdoor_ok else "false"
+    mpc_params_s = (
+        '{"n_pred":%d,"n_ctrl":%d,"delay_samples":%d,'
+        '"tau_heating_h":%s,"tau_outdoor_h":%s,'
+        '"gain_heating":%s,"gain_outdoor":%s,'
+        '"pred_weight_base":%s,"pred_weight_gain":%s,'
+        '"cmd_weight_base":%s,"cmd_weight_gain":%s,"level_weight":%s}'
+        % (int(mpc.n_pred), int(mpc.n_ctrl), int(mpc.delay_samples),
+           str(float(mpc.tau_heating_h)), str(float(mpc.tau_outdoor_h)),
+           str(float(mpc.gain_heating)), str(float(mpc.gain_outdoor)),
+           str(float(mpc.pred_weight_base)), str(float(mpc.pred_weight_gain)),
+           str(float(mpc.cmd_weight_base)), str(float(mpc.cmd_weight_gain)),
+           str(float(mpc.level_weight)))
+    )
     return (
         '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
         '"int_temp":%s,"int_hum":%s,"int_press":%s,'
@@ -716,6 +742,7 @@ def build_data_json():
         '"indoor_ok":%s,"outdoor_ok":%s,'
         '"active_cmd":%s,"active_tw":%s,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
+        '"mpc_params":%s,'
         '"last_sent_setpoint":%d,"last_sent_mode":%d}'
         % (_json_str(utc_now_str()), valid_count,
            _json_str(last_read_utc),
@@ -736,6 +763,7 @@ def build_data_json():
            mpc_last_s, indoor_s, outdoor_s,
            active_cmd_s, active_tw_s, _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
+           mpc_params_s,
            last_sent_setpoint, last_sent_mode)
     )
 
@@ -782,151 +810,6 @@ def build_history_json(part=0):
         out.append("[%.1f,%s,%s,%s,%s]" % (age_s, tin_s, tout_s, cmd_s, tw_s))
     out.append("]}")
     return "".join(out)
-
-
-def build_page():
-    now_ms = time.ticks_ms()
-    now_utc = utc_now_str()
-    err = "" if last_error is None else last_error
-    err_s = err if err else "Aucune"
-    status_s = _status_text()
-    elapsed_s = _elapsed_text()
-    next_cmd_s = _next_cmd_text(now_ms)
-    indoor_ok = indoor_sensor_ok(now_ms)
-    outdoor_ok = outdoor_sensor_ok(now_ms)
-    indoor_state_s = "OK" if indoor_ok else "absent"
-    outdoor_state_s = "OK" if outdoor_ok else "absent (repli Tint seul)"
-    mode_text = "AUTO (MPC)" if control_mode == "auto" else "MANUEL"
-    model = last_auto_model if last_auto_model is not None else mpc.last_model
-    model_s = _model_text(model)
-    active_pct_s = "--" if active_cmd_pct is None else str(int(active_cmd_pct))
-    if active_cmd_pct is None:
-        active_tw_s = "--"
-    else:
-        tw = mpc.water_from_pct(active_cmd_pct, last_temp)
-        active_tw_s = "--" if tw is None else "%.1f" % tw
-    auto_msg_s = _html_esc(auto_msg) if auto_msg else "--"
-    config_msg_s = _html_esc(config_msg) if config_msg else "--"
-
-    int_html = (
-        "<p class='line'>Intérieur : Température : "
-        "<span class='val' id='int_temp'>%s</span> °C | "
-        "Humidité : <span class='val' id='int_hum'>%s</span> %% | "
-        "Pression : <span class='val' id='int_press'>%s</span> hPa</p>"
-        "<p class='sub'>Lectures valides : <span id='valid_count'>%d</span> | "
-        "Dernière lecture UTC : <span id='last_read_utc'>%s</span></p>"
-        % (_fmt2(last_temp), _fmt2(last_hum), _fmt2(last_press),
-           valid_count, last_read_utc)
-    )
-    ext_html = (
-        "<p class='line'>Extérieur : Température : "
-        "<span class='val' id='ext_temp'>%s</span> <span id='ext_unit'>%s</span> | "
-        "Humidité : <span class='val' id='ext_hum'>%s</span> %%</p>"
-        "<p class='line'>Vent : actuel <span class='val' id='wind_act'>%s</span> "
-        "<span id='wind_unit'>%s</span> | moyen <span class='val' id='wind_avg'>%s</span> | "
-        "rafale <span class='val' id='wind_max'>%s</span> | direction "
-        "<span class='val' id='wind_dir'>%s</span></p>"
-        "<p class='sub'>Dernière lecture extérieure UTC : "
-        "<span id='ext_last_utc'>%s</span></p>"
-        % (_fmt2(ext_temp), _temp_unit_text(ext_temp_unit), _fmt2(ext_hum),
-           _fmt2(wind_speed_act), wind_speed_unit, _fmt2(wind_speed_avg),
-           _fmt2(wind_speed_max), _wind_dir_text(), ext_last_read_utc)
-    )
-
-    mode_options = []
-    for mode_value, mode_label in ((0, "ECO / réduit"), (3, "CONFORT"), (4, "HORS GEL")):
-        sel = " selected" if mode_value == last_sent_mode else ""
-        mode_options.append(
-            "<option value='%d'%s>%s</option>" % (mode_value, sel, mode_label)
-        )
-    mode_options_html = "".join(mode_options)
-
-    cfg_rows = []
-    for field in MPC_FIELD_DEFS:
-        name, label, is_int, default, lo, hi, step = field
-        val = getattr(mpc, name)
-        if is_int:
-            val_s = str(int(val))
-            lo_s = str(int(lo))
-            hi_s = str(int(hi))
-            step_s = str(int(step))
-        else:
-            val_s = str(float(val))
-            lo_s = str(float(lo))
-            hi_s = str(float(hi))
-            step_s = str(float(step))
-        cfg_rows.append(
-            "<label>%s : <input id='cfg_%s' name='%s' type='number' "
-            "min='%s' max='%s' step='%s' value='%s'></label>"
-            % (label, name, name, lo_s, hi_s, step_s, val_s)
-        )
-    cfg_fields_html = "".join(cfg_rows)
-
-    reg_html = (
-        "<div class='card'><h2>Régulation MPC</h2>"
-        "<p class='line'>Mode : <span id='control_mode' class='val'>" + mode_text +
-        "</span> | Modèle : <span id='mpc_model' class='val'>" + model_s +
-        "</span> | Capteur intérieur : <span id='indoor_state' class='val'>" + indoor_state_s +
-        "</span> | Extérieur : <span id='outdoor_state' class='val'>" + outdoor_state_s +
-        "</span></p>"
-        "<p class='line'>Statut : <span id='mpc_status' class='val'>" + _html_esc(mpc_status) +
-        "</span></p>"
-        "<p class='line'>Commande active : <span id='active_cmd' class='val'>" + active_pct_s +
-        "</span> % | Tchauffage : <span id='active_tw' class='val'>" + active_tw_s +
-        "</span> °C | Prochaine commande : <span id='next_cmd' class='val'>" + next_cmd_s +
-        "</span></p>"
-        "<h2 style='margin-top:14px'>Consigne automatique</h2>"
-        "<form id='form-auto' method='get' action='/auto'>"
-        "<label>Température intérieure demandée (°C) : "
-        "<input id='auto_setpoint' name='consigne' type='number' min='5' max='30' "
-        "step='0.1' value='" + ("%.1f" % float(auto_setpoint_c)) + "'></label>"
-        "<label>Commande max (%) : "
-        "<input id='max_cmd' name='max_cmd' type='number' min='0' max='100' step='1' "
-        "value='" + str(int(max_cmd_pct)) + "'></label>"
-        "<button type='submit'>Activer la régulation</button></form>"
-        "<p class='sub' id='auto_msg'>" + auto_msg_s + "</p>"
-        "<h2 style='margin-top:14px'>Commande manuelle (débraye le MPC)</h2>"
-        "<form id='form-manual' method='get' action='/cmd'>"
-        "<label>Mode : <select id='mode' name='mode'>" + mode_options_html +
-        "</select></label>"
-        "<label>Consigne : <input id='consigne' name='consigne' type='number' "
-        "min='0' max='100' value='" + str(int(last_sent_setpoint)) + "'> %</label>"
-        "<button type='submit'>Envoyer en manuel</button></form>"
-        "<p class='line'>Commande : <span id='cmd_status'>" + _html_esc(status_s) +
-        "</span></p>"
-        "<p class='line'>Temps depuis la dernière commande : "
-        "<span id='elapsed'>" + elapsed_s + "</span></p>"
-        "</div>"
-    )
-
-    cfg_html = (
-        "<div class='card'><h2>Configuration MPC</h2>"
-        "<form id='form-config' method='get' action='/config' class='grid'>" + cfg_fields_html +
-        "<button type='submit'>Appliquer la configuration MPC</button></form>"
-        "<p class='sub' id='config_msg'>" + config_msg_s + "</p></div>"
-    )
-
-    html = (
-        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<noscript><meta http-equiv='refresh' content='5'></noscript>"
-        "<title>Frisquet-ERS-control</title>"
-        "<link rel='stylesheet' href='/style.css'></head>"
-        "<body><div class='wrap'>"
-        "<h1>Frisquet-ERS-control</h1>"
-        "<p class='clock'>Heure UTC : <span id='utc'>" + now_utc + "</span></p>"
-        + reg_html +
-        "<div class='card'><h2>Environnement intérieur</h2>" + int_html + "</div>"
-        "<div class='card'><h2>Environnement extérieur</h2>" + ext_html + "</div>"
-        + cfg_html +
-        "<div class='card'><h2>Monitoring (6 dernières heures)</h2>"
-        "<canvas id='chart' width='900' height='340'></canvas></div>"
-        "<div class='card'><h2>État</h2>"
-        "<p class='line'>Erreur : <span id='err' class='err'>" + _html_esc(err_s) + "</span></p>"
-        "<p class='line'>Batterie : <span class='val'>OK</span></p></div>"
-        "</div><script src='/app.js'></script></body></html>"
-    )
-    return html
 
 
 def parse_int(value):
@@ -1175,14 +1058,19 @@ def handle_http(srv):
 
         header_extra = ""
         cache_control = "no-store"
-        if route == "/style.css" or route == "/app.js":
+        if route == "/style.css" or route == "/app.js" or route in ("/", "/index.html") or route not in ("/data", "/history"):
             use_gzip = b"gzip" in request.lower()
             if route == "/style.css":
                 path = "/static/style.css.gz" if use_gzip else "/static/style.css"
                 content_type = "text/css; charset=utf-8"
-            else:
+                cache_control = "max-age=300"
+            elif route == "/app.js":
                 path = "/static/app.js.gz" if use_gzip else "/static/app.js"
                 content_type = "application/javascript; charset=utf-8"
+                cache_control = "max-age=300"
+            else:
+                path = "/static/index.html.gz" if use_gzip else "/static/index.html"
+                content_type = "text/html; charset=utf-8"
             try:
                 with open(path, "rb") as fh:
                     body_bytes = fh.read()
@@ -1190,11 +1078,10 @@ def handle_http(srv):
                 body_bytes = b""
             if use_gzip:
                 header_extra = "Content-Encoding: gzip\r\n"
-            cache_control = "max-age=300"
         elif route == "/data":
             body_bytes = build_data_json().encode("utf-8")
             content_type = "application/json; charset=utf-8"
-        elif route == "/history":
+        else:
             part = 0
             if query:
                 for item in query.split("&"):
@@ -1206,10 +1093,6 @@ def handle_http(srv):
             gc.collect()
             body_bytes = build_history_json(part).encode("utf-8")
             content_type = "application/json; charset=utf-8"
-        else:
-            gc.collect()
-            body_bytes = build_page().encode("utf-8")
-            content_type = "text/html; charset=utf-8"
         header = (
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: %s\r\n"
@@ -1220,6 +1103,11 @@ def handle_http(srv):
             % (content_type, len(body_bytes), cache_control, header_extra)
         )
         response = header.encode("utf-8") + body_bytes
+        # La construction de la page/l'historique et les lectures flash créent
+        # beaucoup d'objets temporaires. Sans collecte ici, le tas système
+        # (lwIP/RMT) reste presque vide pendant l'envoi TCP et les buffers
+        # d'émission ne peuvent plus être alloués (EAGAIN puis timeout).
+        gc.collect()
         send_http_data(conn, response, 512)
     except Exception as e:
         print("HTTP ERR", repr(e))
@@ -1408,6 +1296,22 @@ def main():
     global mpc_status, last_auto_pct, last_auto_model, failsafe_active
     global boot_ms
 
+    # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
+    tx_off = Pin(5, Pin.OUT, value=0)
+    led = Pin(LED_PIN, Pin.OUT, value=LED_OFF)
+
+    # WiFi déjà initialisé par main.py via wifi_boot.py avant le chargement de
+    # app.py : réutiliser l'interface évite « WiFi Out of Memory » sur ESP32.
+    sta = None
+    try:
+        import wifi_boot
+        sta = wifi_boot.get_sta()
+    except Exception as e:
+        print("WIFI BOOT REUSE ERR", e)
+        sta = None
+    if sta is None:
+        sta = connect_wifi()
+    init_runtime()
     if not config_loaded:
         load_config()
     boot_ms = time.ticks_ms()
@@ -1428,11 +1332,6 @@ def main():
                 MODE_NAMES[manual_mode], manual_setpoint)
         mpc_status = "Régulation désactivée (manuel)"
 
-    # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
-    tx_off = Pin(5, Pin.OUT, value=0)
-    led = Pin(LED_PIN, Pin.OUT, value=LED_OFF)
-
-    sta = connect_wifi()
     srv = start_web_server()
     station_ip = sta.ifconfig()[0] if sta.isconnected() else None
     mdns_sock = None
