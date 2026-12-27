@@ -140,6 +140,8 @@ hyst_delta_c = 0.2
 hyst_min_on_min = 10
 hyst_min_off_min = 10
 hyst_min_cmd_pct = 10
+text_trend_window_h = 2.0
+last_text_slope_c_per_h = 0.0
 circulator_on = None
 circulator_last_switch_ms = None
 auto_setpoint_c = 18.0   # consigne température intérieure demandée (°C)
@@ -176,13 +178,14 @@ MODE_MPC_FIELD_DEFS = (
     ("gain_outdoor", "Gain K_o", False, 0.65, 0.05, 0.95, 0.01),
 )
 
-# Paramètres du cyclage du circulateur (hystérésis en mode automatique).
-HYST_FIELD_DEFS = (
+# Paramètres du cyclage du circulateur et de la tendance Text.
+EXTRA_FIELD_DEFS = (
     ("hyst_enabled", "Cyclage circulateur (1=actif, 0=inactif)", True, 1, 0, 1, 1),
     ("hyst_delta_c", "Demi-bande delta_T (deg C)", False, 0.2, 0.1, 2.0, 0.1),
     ("hyst_min_on_min", "Duree min de marche (min)", True, 10, 0, 120, 10),
     ("hyst_min_off_min", "Duree min d'arret (min)", True, 10, 0, 120, 10),
     ("hyst_min_cmd_pct", "Commande min active (%)", True, 10, 0, 50, 1),
+    ("text_trend_window_h", "Fenetre tendance Text (h)", False, 2.0, 0.5, 6.0, 0.5),
 )
 
 
@@ -544,6 +547,40 @@ def record_history_sample(now_ms):
         history_count += 1
 
 
+def estimate_text_slope_c_per_h(now_ms, window_ms):
+    """Pente linéaire de Text (°C/h) sur les mesures de l'historique récent."""
+    if history_t is None or history_out is None or history_count < 3:
+        return 0.0
+    start = (history_head - history_count) % HISTORY_MAX_SAMPLES
+    n = 0
+    st = 0.0
+    sy = 0.0
+    stt = 0.0
+    sty = 0.0
+    for k in range(history_count):
+        idx = (start + k) % HISTORY_MAX_SAMPLES
+        age_ms = time.ticks_diff(now_ms, history_t[idx])
+        if age_ms < 0 or age_ms > window_ms:
+            continue
+        raw = history_out[idx]
+        if raw == TEMP_SENTINEL:
+            continue
+        t_s = -age_ms / 1000.0
+        y = raw / 100.0
+        n += 1
+        st += t_s
+        sy += y
+        stt += t_s * t_s
+        sty += t_s * y
+    if n < 3:
+        return 0.0
+    denom = n * stt - st * st
+    if denom <= 1e-6:
+        return 0.0
+    slope_c_s = (n * sty - st * sy) / denom
+    return slope_c_s * 3600.0
+
+
 def _estim_new_stats():
     return {"n": 0, "xtx": [0.0] * 16, "xty": [0.0] * 4, "yty": 0.0}
 
@@ -898,13 +935,14 @@ def _build_mpc(vals, mode_vals):
     return MPCController(**kwargs)
 
 
-def _get_hyst_params():
+def _get_extra_params():
     return {
         "hyst_enabled": int(1 if hyst_enabled else 0),
         "hyst_delta_c": float(hyst_delta_c),
         "hyst_min_on_min": int(hyst_min_on_min),
         "hyst_min_off_min": int(hyst_min_off_min),
         "hyst_min_cmd_pct": int(hyst_min_cmd_pct),
+        "text_trend_window_h": float(text_trend_window_h),
     }
 
 
@@ -940,7 +978,7 @@ def save_config():
         "mpc": _mpc_values_from_current(),
         "mpc_modes": modes_cfg,
     }
-    hyst = _get_hyst_params()
+    hyst = _get_extra_params()
     for k in hyst:
         cfg[k] = hyst[k]
     try:
@@ -955,7 +993,7 @@ def load_config():
     global manual_setpoint, has_manual_command, mpc, mpc_mode_params
     global config_loaded, web_password
     global hyst_enabled, hyst_delta_c, hyst_min_on_min
-    global hyst_min_off_min, hyst_min_cmd_pct
+    global hyst_min_off_min, hyst_min_cmd_pct, text_trend_window_h
     cfg = {}
     try:
         with open(CONFIG_PATH, "r") as fh:
@@ -1003,7 +1041,7 @@ def load_config():
     has_manual_command = bool(cfg.get("has_manual_command", False))
 
     new_hyst = {}
-    for field in HYST_FIELD_DEFS:
+    for field in EXTRA_FIELD_DEFS:
         name, label, is_int, default, lo, hi, step = field
         raw = cfg.get(name, default)
         try:
@@ -1022,6 +1060,7 @@ def load_config():
     hyst_min_on_min = new_hyst["hyst_min_on_min"]
     hyst_min_off_min = new_hyst["hyst_min_off_min"]
     hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
+    text_trend_window_h = new_hyst["text_trend_window_h"]
 
     vals = _mpc_defaults()
     raw_mpc = cfg.get("mpc")
@@ -1179,8 +1218,8 @@ def _mpc_params_json():
                 except Exception:
                     pass
             parts.append('"%s_%s":%s' % (name, suffix, str(float(val))))
-    hyst = _get_hyst_params()
-    for field in HYST_FIELD_DEFS:
+    hyst = _get_extra_params()
+    for field in EXTRA_FIELD_DEFS:
         name = field[0]
         val = hyst[name]
         if field[2]:
@@ -1233,7 +1272,7 @@ def build_data_json(is_admin=False):
         '"manual_mode":%d,"manual_setpoint":%d,'
         '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
         '"indoor_ok":%s,"outdoor_ok":%s,'
-        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"next_cmd":%s,'
+        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"text_trend_c_per_h":%.4f,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
         '"mpc_params":%s,'
         '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s,'
@@ -1257,6 +1296,7 @@ def build_data_json(is_admin=False):
            _json_str(mpc_status), _json_str(_model_text(model)),
            mpc_last_s, indoor_s, outdoor_s,
            active_cmd_s, active_tw_s, active_tw_theory_s, circulator_s,
+           float(last_text_slope_c_per_h),
            _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
            mpc_params_s,
@@ -1500,12 +1540,12 @@ def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
 def apply_mpc_config(query):
     global mpc, mpc_mode_params, config_msg, next_periodic_ms
     global hyst_enabled, hyst_delta_c, hyst_min_on_min
-    global hyst_min_off_min, hyst_min_cmd_pct
+    global hyst_min_off_min, hyst_min_cmd_pct, text_trend_window_h
     params = parse_query(query)
     current = _mpc_values_from_current()
     new_vals = dict(current)
     new_modes = _copy_mode_params()
-    new_hyst = _get_hyst_params()
+    new_hyst = _get_extra_params()
     changed = False
     for field in MPC_FIELD_DEFS:
         name, label, is_int, default, lo, hi, step = field
@@ -1568,7 +1608,7 @@ def apply_mpc_config(query):
             new_modes[m][name] = float(value)
             changed = True
 
-    for field in HYST_FIELD_DEFS:
+    for field in EXTRA_FIELD_DEFS:
         name, label, is_int, default, lo, hi, step = field
         if name not in params:
             continue
@@ -1615,6 +1655,7 @@ def apply_mpc_config(query):
     hyst_min_on_min = new_hyst["hyst_min_on_min"]
     hyst_min_off_min = new_hyst["hyst_min_off_min"]
     hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
+    text_trend_window_h = new_hyst["text_trend_window_h"]
     _reset_circulator_state()
     reset_mpc_runtime()
     config_msg = "Configuration MPC appliquée"
@@ -2200,6 +2241,7 @@ def main():
     global mqtt_event_pending, active_cmd_pct, active_cmd_mode
     global mpc_status, last_auto_pct, last_auto_model, failsafe_active
     global boot_ms, circulator_on, circulator_last_switch_ms
+    global last_text_slope_c_per_h
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -2391,9 +2433,15 @@ def main():
                             target_sp = upper
                     if not command_forced_zero:
                         try:
+                            text_slope = 0.0
+                            if text_arg is not None:
+                                text_slope = estimate_text_slope_c_per_h(
+                                    now_ctrl,
+                                    int(float(text_trend_window_h) * 3600000.0))
+                            last_text_slope_c_per_h = text_slope
                             u_raw, model = mpc.compute(
                                 last_temp, text_arg, target_sp, max_cmd_pct,
-                                u_prev)
+                                u_prev, text_slope)
                             u_int = int(round(u_raw))
                             if u_int < 0:
                                 u_int = 0

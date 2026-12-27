@@ -97,6 +97,8 @@ class MPCController:
         self.was_full = False
         self.last_u = 0.0
         self.last_model = "full"
+        self._text_slope_step = 0.0
+        self.last_text_slope_c_per_h = 0.0
 
     # ------------------------------------------------------------------ modèle
     def quantize(self, value):
@@ -193,6 +195,7 @@ class MPCController:
         xh = float(xh0)
         xo = float(xo0)
         pred = []
+        slope_step = self._text_slope_step
         for i in range(total):
             uk = float(u_seq[i if i < nc else nc - 1])
             tint_now = Kh * xh + Ko * xo
@@ -203,7 +206,12 @@ class MPCController:
             else:
                 tw_used = tw_eff
             xh = p_ah * xh + (1.0 - p_ah) * tw_used
-            xo = p_ao * xo + (1.0 - p_ao) * float(text_value)
+            text_i = float(text_value) + slope_step * i
+            if text_i < -40.0:
+                text_i = -40.0
+            elif text_i > 80.0:
+                text_i = 80.0
+            xo = p_ao * xo + (1.0 - p_ao) * text_i
             if i >= d:
                 pred.append(Kh * xh + Ko * xo)
         return pred
@@ -326,7 +334,7 @@ class MPCController:
 
     # ------------------------------------------------------------------- API
     def compute(self, tint_meas_c, text_meas_c, tint_ref_c, u_max_pct,
-                u_prev=None):
+                u_prev=None, text_slope_c_per_h=0.0):
         """Calcule la commande (%) à partir des mesures disponibles.
 
         tint_meas_c : température intérieure mesurée (°C)
@@ -334,6 +342,7 @@ class MPCController:
         tint_ref_c  : consigne de température intérieure (°C)
         u_max_pct   : commande maximale (%) paramétrable
         u_prev      : dernière commande appliquée (%), ou None
+        text_slope_c_per_h : tendance linéaire passée de Text (°C/h)
         Retourne (u_pct_float, mode) avec mode = 'full' ou 'reduced'.
         """
         if u_prev is None:
@@ -342,6 +351,14 @@ class MPCController:
             u_prev = 0.0
 
         tint = self.quantize(tint_meas_c)
+        try:
+            slope_c_h = float(text_slope_c_per_h)
+            if slope_c_h != slope_c_h:
+                slope_c_h = 0.0
+        except Exception:
+            slope_c_h = 0.0
+        self.last_text_slope_c_per_h = slope_c_h
+        self._text_slope_step = slope_c_h * (self.dt_s / 3600.0)
 
         # Avance l'observateur Tint-seul de l'intervalle écoulé.
         if self.initialized and self.pending_observer_water is not None:

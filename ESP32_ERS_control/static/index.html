@@ -53,7 +53,7 @@
 <p class="line">Mode : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
 <p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
 <p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
-<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span></p>
+<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span> | Tendance Text utilisée : <span id="text_trend" class="val">--</span></p>
 <h2 style="margin-top:14px">Consigne automatique</h2>
 <form id="form-auto" method="get" action="/auto" class="admin-only" hidden>
 <label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
@@ -113,6 +113,12 @@
 <label>Durée min marche (min) : <input id="cfg_hyst_min_on_min" name="hyst_min_on_min" type="number" min="0" max="120" step="10" value="10"></label>
 <label>Durée min arrêt (min) : <input id="cfg_hyst_min_off_min" name="hyst_min_off_min" type="number" min="0" max="120" step="10" value="10"></label>
 <label>Commande min active (%) : <input id="cfg_hyst_min_cmd_pct" name="hyst_min_cmd_pct" type="number" min="0" max="50" step="1" value="10"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Prédiction de la température extérieure</h3>
+<div class="cfg-row">
+<label>Durée d'historique Text (h) : <input id="cfg_text_trend_window_h" name="text_trend_window_h" type="number" min="0.5" max="6.0" step="0.5" value="2.0"></label>
 </div>
 </div>
 <div class="cfg-group">
@@ -208,6 +214,7 @@
 <li><b>Horizon commande Nu (pas)</b> : nombre de pas de 10 min de commande optimisés (1 à 24, avec Nu ≤ Np).</li>
 <li><b>Retard d (pas)</b> : retard pur entre la commande et son effet sur l'eau, en pas de 10 min (0 à 24).</li>
 <li><b>Constante extérieur (h)</b> : constante de temps du modèle de température extérieure (4 à 72 h), commune aux trois modes.</li>
+<li><b>Durée d'historique Text (h)</b> : fenêtre temporelle des mesures passées de Text utilisée pour estimer la pente linéaire (°C/h) extrapolée sur l'horizon MPC (2 h par défaut, bornes 0,5 à 6 h). Si l'historique est insuffisant, la pente est considérée nulle.</li>
 <li><b>Constante chauffage (h)</b> : constante de temps du modèle de chauffage (0,5 à 12 h), propre à chaque mode de commande.</li>
 <li><b>Gain K_h</b> : poids de la contribution du chauffage à Tint (0,05 à 0,95), propre à chaque mode.</li>
 <li><b>Gain K_o</b> : poids de la contribution de l'extérieur à Tint (0,05 à 0,95), propre à chaque mode ; le modèle utilise Tint = K_h·x_h + K_o·x_o.</li>
@@ -250,7 +257,7 @@ Tint[k]  = K_h * x_h[k] + K_o * x_o[k]</pre>
 <p><b>Observateur avec Text (modèle complet).</b> x_o est filtré vers la mesure extérieure et x_h est reconstruit à partir de Tint mesurée :</p>
 <pre class="model-eq">x_o_hat <- a_o * x_o_hat + (1 - a_o) * Text
 x_h_hat = (Tint - K_o * x_o_hat) / K_h</pre>
-<p>Pour la prédiction, Text est maintenue constante sur l'horizon et x_o évolue vers cette valeur. Les mesures Tint et Text sont quantifiées à 0,1 °C avant utilisation.</p>
+<p>Pour la prédiction, une tendance linéaire de Text est estimée par régression sur les mesures passées de l'historique (fenêtre configurable, 2 h par défaut) ; cette tendance est extrapolée sur l'horizon de prédiction et x_o évolue vers cette Text prédite. Les mesures Tint et Text sont quantifiées à 0,1 °C avant utilisation.</p>
 <p><b>Observateur sans Text (modèle réduit).</b> En cas de perte du capteur extérieur, x_h est suivi par le modèle de chauffage à partir de la dernière température d'eau appliquée et la perturbation extérieure est estimée puis maintenue constante sur l'horizon :</p>
 <pre class="model-eq">d_int = Tint - K_h * x_h_only
 x_h_only[k+1] = a_h * x_h_only[k] + (1 - a_h) * T_eau[k]

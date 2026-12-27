@@ -59,7 +59,12 @@ T_eau   = (u + 41) / 1,9 si u > 0, avec plancher T_eau >= Tint
 T_eau   = Tint             si u = 0 (chauffage coupé, sans état supplémentaire)
 ```
 
-Les mesures `Tint`/`Text` sont quantifiées à 0,1 °C. L'optimisation minimise les
+Les mesures `Tint`/`Text` sont quantifiées à 0,1 °C. Sur l'horizon de
+prédiction, l'évolution de `Text` est extrapolée linéairement à partir de la
+pente estimée par régression sur les mesures passées de l'historique, sur une
+fenêtre configurable `text_trend_window_h` (2 h par défaut, bornes 0,5–6 h) ;
+la valeur prédite est bornée à [-40, 80] °C. Si l'historique est insuffisant,
+la pente est nulle (`Text` maintenue constante). L'optimisation minimise les
 poids normalisés de prédiction (`pred_weight_base`, `pred_weight_gain`), de
 commande (`cmd_weight_base`, `cmd_weight_gain`) et de niveau (`level_weight`),
 avec `N_p`, `N_u`, retard `d = delay_samples` et contrainte `1 <= N_u <= N_p`.
@@ -145,6 +150,7 @@ bornes de validation :
 | `n_ctrl` (`Nu`) | 6 | 1–24 et `Nu <= Np` |
 | `delay_samples` (`d`) | 0 | 0–24 |
 | `tau_outdoor_h` | 18,0 | 4–72 |
+| `text_trend_window_h` | 2,0 | 0,5–6,0 (pas 0,5) |
 | `tau_heating_h_<mode>` | 2,0 | 0,5–12 |
 | `gain_heating_<mode>` (`K_h`) | 0,35 | 0,05–0,95 |
 | `gain_outdoor_<mode>` (`K_o`) | 0,65 | 0,05–0,95 |
