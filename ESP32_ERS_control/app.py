@@ -859,9 +859,12 @@ def build_data_json(is_admin=False):
         active_cmd_s = str(int(active_cmd_pct))
     if active_cmd_pct is None:
         active_tw_s = "null"
+        active_tw_theory_s = "null"
     else:
         tw = mpc.water_from_pct(active_cmd_pct, last_temp)
         active_tw_s = "null" if tw is None else "%.2f" % tw
+        tw_th = (float(active_cmd_pct) + mpc.water_offset_c) / mpc.water_gain
+        active_tw_theory_s = "%.2f" % tw_th
     if last_auto_pct is None:
         mpc_last_s = "null"
     else:
@@ -882,7 +885,7 @@ def build_data_json(is_admin=False):
         '"manual_mode":%d,"manual_setpoint":%d,'
         '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
         '"indoor_ok":%s,"outdoor_ok":%s,'
-        '"active_cmd":%s,"active_tw":%s,"next_cmd":%s,'
+        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
         '"mpc_params":%s,'
         '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s}'
@@ -904,7 +907,8 @@ def build_data_json(is_admin=False):
            int(manual_mode), int(manual_setpoint),
            _json_str(mpc_status), _json_str(_model_text(model)),
            mpc_last_s, indoor_s, outdoor_s,
-           active_cmd_s, active_tw_s, _json_str(_next_cmd_text(now_ms)),
+           active_cmd_s, active_tw_s, active_tw_theory_s,
+           _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
            mpc_params_s,
            last_sent_setpoint, last_sent_mode, admin_s)

@@ -74,8 +74,9 @@ function applyData(d){
   var cmdText='--';
   if(d.active_cmd!==null&&d.active_cmd!==undefined){
     cmdText=String(d.active_cmd)+' %';
-    if(d.active_tw!==null&&d.active_tw!==undefined){
-      cmdText+=' ('+Number(d.active_tw).toFixed(1)+' °C)';
+    var twTheory=(d.active_tw_theory!==undefined)?d.active_tw_theory:d.active_tw;
+    if(twTheory!==null&&twTheory!==undefined){
+      cmdText+=' ('+Number(twTheory).toFixed(1)+' °C)';
     }
   }
   setText('summary_cmd',cmdText);

@@ -196,7 +196,7 @@
 <h3 class="explain-title">Monitoring et sécurité</h3>
 <ul class="explain">
 <li><b>Tint / Text</b> : températures intérieure et extérieure mesurées par MQTT, quantifiées à 0,1 °C et échantillonnées toutes les 30 s.</li>
-<li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage (°C)</b> : température d'eau équivalente (u + 41) / 1,9 avec plancher Tint, ou Tint à 0 %.</li>
+<li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage (°C)</b> : température d'eau équivalente (u + 41) / 1,9 avec plancher Tint, ou Tint à 0 % (le bandeau du haut affiche la valeur théorique (u + 41) / 1,9 sans plancher).</li>
 <li><b>Sécurité</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
 </ul>
 <h3 class="explain-title">Modèle comportemental et de commande</h3>
