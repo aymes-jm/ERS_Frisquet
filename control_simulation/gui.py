@@ -48,9 +48,9 @@ def _field_specs():
         ]),
         ("Échantillonnage et horizons", [
             ("dt_s", "Période d'échantillonnage", "s", "float", p.dt_s),
-            ("n_pred", "Horizon de prédiction", "pas", "int", p.n_pred),
+            ("n_pred", "Horizon prédiction commandable", "pas", "int", p.n_pred),
             ("n_ctrl", "Horizon de commande", "pas", "int", p.n_ctrl),
-            ("delay_samples", "Retard de réponse système", "pas", "int", p.delay_samples),
+            ("delay_samples", "Retard système d", "pas", "int", p.delay_samples),
         ]),
         ("Actionneur et bornes", [
             ("water_offset_c", "Offset calibration eau", "°C", "float", p.water_offset_c),
@@ -256,10 +256,12 @@ class SimulationGUI:
             raise ValueError("la quantification doit être ≥ 0")
         if vals["dt_s"] <= 0:
             raise ValueError("la période d'échantillonnage doit être > 0")
-        if vals["n_pred"] < 2 or vals["n_ctrl"] < 1:
-            raise ValueError("n_pred doit être ≥ 2 pas et n_ctrl ≥ 1 pas")
+        if vals["n_pred"] < 1 or vals["n_ctrl"] < 1:
+            raise ValueError("n_pred et n_ctrl doivent être ≥ 1 pas")
         if vals["n_ctrl"] > vals["n_pred"]:
-            raise ValueError("l'horizon de commande doit être ≤ horizon de prédiction")
+            raise ValueError(
+                "l'horizon de commande doit être ≤ à l'horizon de prédiction commandable"
+            )
         if vals["delay_samples"] < 0:
             raise ValueError("le retard de réponse doit être ≥ 0 échantillon")
         if vals["water_gain"] <= 0:

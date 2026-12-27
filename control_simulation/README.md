@@ -64,33 +64,55 @@ déduit de `Tint` mesuré via `Tint = K_h x_h + K_o x_o`.
 
 ## Commande prédictive
 
-À chaque pas de 10 min, le contrôleur résout un problème d'optimisation
-quadratique sur les `N_u = 6` prochaines commandes (horizon de commande 1 h),
-avec une prédiction sur `N_p = 12` pas (horizon de prédiction 2 h). La dernière
+À chaque pas de 10 min, le contrôleur résout un problème d'optimisation sur
+`N_u = n_ctrl = 6` commandes libres (horizon de commande 1 h). La dernière
 commande de l'horizon de commande est maintenue jusqu'à la fin de l'horizon de
 prédiction. Seule la première commande optimisée est appliquée (stratégie à
 horizon glissant).
 
+### Paramétrage proposé des horizons
+
+- **Retard système** : `d = delay_samples` (nombre de pas d'échantillonnage,
+  par défaut 0). La commande `u_k` n'agit sur `x_h` qu'au pas `k + d`.
+- **Horizon de prédiction** : `N_p = n_pred = 12`, soit **2 h de sorties
+  réellement commandables**. Les prédictions couvrent la fenêtre totale de
+  `d + N_p` pas, mais seules les `N_p` sorties allant de `t+d` à
+  `t+d+N_p-1` (où `t` est le premier instant prédit) sont prises en compte et
+  pondérées. Les `d` premières sorties, déjà fixées par les commandes passées,
+  sont ignorées dans le critère.
+- **Horizon de commande** : `N_u = n_ctrl = 6`, soit **1 h de commandes
+  libres**, avec la contrainte `1 ≤ N_u ≤ N_p`. Au-delà, la dernière commande
+  est maintenue.
+- **Fenêtre totale simulée** : `d + N_p` pas. Garder `N_p = 12` conserve donc
+  2 h de prédiction utile même si le retard augmente ; la fenêtre totale
+  s'allonge simplement de `d` pas.
+
+Des valeurs usuelles sont donc `N_p = 12`, `N_u = 6`, `d = 0` (ou `d`
+identifié sur la réponse réelle). Un horizon de commande plus court que
+l'horizon de prédiction laisse le contrôleur anticiper au-delà des dernières
+actions libres tout en limitant le nombre de variables d'optimisation.
+
 Le critère minimisé est :
 
 ```text
-J = Σ_{i=1..N_p} w_i (T_int_pred(i) - T_int_ref)²
-    + Σ_{j=1..N_u} λ_j [ (Δu_j)² + R_u (u_j)² ]
+J = Σ_{i=0..N_p-1} w_i (T_int_pred(t+d+i) - T_int_ref)²
+    + Σ_{j=0..N_u-1} λ_j [ (Δu_j)² + R_u (u_j)² ]
 ```
 
 Les deux profils exponentiels sont **normalisés (somme = 1)** et multipliés
 par des gains globaux qui règlent leur poids respectif :
 
-- **Sortie prédite** : profil nul au premier pas (`t+1`), puis
-  `p_i = β_p^(i-2)` pour `i ≥ 2`, normalisé par `Σ p_i`, et gain
-  `w_i = K_p · p_i / Σ p_i` avec `β_p = 1,35` et `K_p = 75,0`
-  (`pred_weight_gain`).
-- **Commande** : profil décroissant `q_j = β_c^(j-1)` pour `j = 1..N_u`,
+- **Sorties prédites commandables** : profil croissant
+  `p_i = β_p^i` pour `i = 0..N_p-1` (donc de `t+d` à `t+d+N_p-1`), normalisé
+  par `Σ p_i`, et gain `w_i = K_p · p_i / Σ p_i` avec `β_p = 1,35` et
+  `K_p = 75,0` (`pred_weight_gain`). Aucune pondération nulle artificielle :
+  les `d` sorties non commandables sont hors critère.
+- **Commande** : profil décroissant `q_j = β_c^j` pour `j = 0..N_u-1`,
   normalisé par `Σ q_j`, et gain `λ_j = K_u · q_j / Σ q_j` avec
   `β_c = 0,80` et `K_u = 0,075` (`cmd_weight_gain`).
 - **Lissage / énergie** : `R_u = level_weight = 0,005` est le poids relatif du
   niveau de commande `u_j²` par rapport aux variations `Δu_j²` (avec
-  `Δu_1 = u_1 - u_{-1}`, `u_{-1}` étant la commande précédemment appliquée).
+  `Δu_0 = u_0 - u_{-1}`, `u_{-1}` étant la commande précédemment appliquée).
 
 Ainsi, modifier `pred_weight_base` ou `cmd_weight_base` ne change que la forme
 de la pondération à somme constante ; les gains `K_p` et `K_u` règlent
@@ -110,8 +132,8 @@ extérieure est supposée parfaite, puis quantifiée à 0,1 °C comme une mesure
 Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 
 - `T_int` atteint 18 °C en environ 1,5 h, avec un dépassement maximal de
-  **0,08 °C** et une erreur finale de **−0,05 °C**.
-- Commande maximale **20,9 %** (eau ≈ 32,6 °C), commande moyenne **15,0 %**.
+  **0,07 °C** et une erreur finale de **−0,05 °C**.
+- Commande maximale **20,8 %** (eau ≈ 32,5 °C), commande moyenne **15,0 %**.
 - La commande monte progressivement, redescend après l'atteinte de la
   consigne, puis remonte lentement : l'ambiance extérieure filtrée (`τ = 18 h`)
   continue de se refroidir et il faut davantage d'eau pour maintenir 18 °C.
@@ -123,12 +145,12 @@ Consigne : `T_int = 18 °C`, extérieur constant à 5 °C, durée 12 h.
 Consigne : maintien à `T_int = 18 °C`, avec `T_ext(t) = 10 − 2 t` (t en
 heures), durée 12 h (l'extérieur atteint −14 °C).
 
-- `T_int` reste entre **17,82 et 18,00 °C**, sans dépassement notable, avec une
-  erreur finale de **−0,06 °C**. La quantification à 0,1 °C et le tout-ou-rien à
+- `T_int` reste entre **17,85 et 18,00 °C**, sans dépassement, avec une
+  erreur finale de **−0,05 °C**. La quantification à 0,1 °C et le tout-ou-rien à
   0 % (l'eau reste à `T_int`) conduisent à de brèves impulsions de commande
   de faible amplitude (~0,1–0,5 %) autour de 0,5–1,2 h, visibles comme un
   petit créneau de `Tchauffage` dans le graphe.
-- Commande maximale **37,2 %** (eau ≈ 41,1 °C), moyenne **14,8 %**.
+- Commande maximale **37,3 %** (eau ≈ 41,2 °C), moyenne **14,8 %**.
 - La commande reste globalement à 0 % au début (l'inertie de 18 h retarde
   l'effet de la chute extérieure), puis augmente régulièrement pour suivre la
   demande.
@@ -181,8 +203,9 @@ gauche (courbes `Tint`, `Text`, `Tchauffage` et commande en %) et, à droite,
 tous les paramètres de simulation modifiables :
 
 - modèle thermique (`tau_heating_h`, `tau_outdoor_h`, gains, quantification) ;
-- échantillonnage, horizons et retard (`dt_s`, `n_pred`, `n_ctrl`,
-  `delay_samples`) ;
+- échantillonnage, horizons et retard (`dt_s`, `n_pred` = horizon de
+  prédiction commandable compté à partir de `t+d`, `n_ctrl` = horizon de
+  commande, `delay_samples` = retard `d`) ;
 - actionneur et bornes (`water_offset_c`, `water_gain`, `u_min`, `u_max`) ;
 - pondérations MPC normalisées (`pred_weight_base`, `pred_weight_gain`,
   `cmd_weight_base`, `cmd_weight_gain`, `level_weight`) ;

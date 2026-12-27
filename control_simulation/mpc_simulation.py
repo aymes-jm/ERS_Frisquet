@@ -13,13 +13,16 @@ température d'eau de consigne par la calibration du dossier docs/ :
 
 Commande prédictive :
     - période d'échantillonnage : 10 min ;
-    - horizon de commande : 1 h (6 pas) ;
-    - horizon de prédiction : 2 h (12 pas) ;
-    - poids de prédiction : 0 au 1er pas (t+1, délai d'application), puis
-      croissance exponentielle ;
-    - poids de commande : décroissance exponentielle sur l'horizon de
-      commande, avec pénalisation des variations (lissage) et du niveau
-      (économie d'énergie).
+    - retard de réponse du système : d = delay_samples pas ;
+    - horizon de prédiction : N_p = n_pred sorties réellement commandables,
+      pondérées de t+d à t+d+N_p-1 (la fenêtre totale simulée fait d+N_p pas) ;
+    - horizon de commande : N_u = n_ctrl pas (N_u <= N_p), dernière commande
+      maintenue au-delà ;
+    - poids de prédiction : croissance exponentielle normalisée sur les N_p
+      sorties commandables, multipliée par pred_weight_gain ;
+    - poids de commande : décroissance exponentielle normalisée sur l'horizon
+      de commande, multipliée par cmd_weight_gain, avec pénalisation des
+      variations (lissage) et du niveau (économie d'énergie).
 
 Le script lance les deux simulations demandées, affiche quelques indicateurs
 et enregistre les graphiques dans control_simulation/results/.
@@ -52,8 +55,8 @@ class Params:
 
     # Échantillonnage, horizons et retard du système
     dt_s: float = 600.0              # 10 minutes
-    n_pred: int = 12                 # 2 h de prédiction
-    n_ctrl: int = 6                  # 1 h de commande
+    n_pred: int = 12                 # 2 h de sorties commandables pondérées
+    n_ctrl: int = 6                  # 1 h de commandes libres (n_ctrl <= n_pred)
     delay_samples: int = 0           # retard de réponse du système (nb de pas)
 
     # Calibration commande (%) <-> température d'eau (°C)
@@ -72,6 +75,11 @@ class Params:
     @property
     def dt_h(self) -> float:
         return self.dt_s / 3600.0
+
+    @property
+    def total_pred_steps(self) -> int:
+        """Fenêtre totale de prédiction : retard + horizon commandable."""
+        return int(self.delay_samples) + int(self.n_pred)
 
     @property
     def tau_heating_s(self) -> float:
@@ -169,37 +177,57 @@ class MPCController:
         p = params
         ah, ao = p.a_heating, p.a_outdoor
         n_pred, n_ctrl = p.n_pred, p.n_ctrl
+        delay = int(p.delay_samples)
+        if n_pred < 1 or n_ctrl < 1:
+            raise ValueError("Les horizons de prédiction et de commande doivent être >= 1")
         if n_ctrl > n_pred:
             raise ValueError("L'horizon de commande doit être <= à l'horizon de prédiction")
+        if delay < 0:
+            raise ValueError("Le retard de réponse doit être >= 0 échantillon")
 
-        # Poids de prédiction normalisés (somme 1 hors t+1) x gain.
-        # Le premier poids reste nul (délai d'application à t+1).
-        self.w_pred = np.zeros(n_pred)
-        if n_pred > 1:
-            raw_pred = p.pred_weight_base ** np.arange(n_pred - 1)
-            raw_pred = raw_pred / np.sum(raw_pred)
-            self.w_pred[1:] = p.pred_weight_gain * raw_pred
+        # Fenêtre totale : d sorties non commandables (retard) puis N_p
+        # sorties réellement commandables et pondérées.
+        self.total_pred = delay + n_pred
+
+        # Poids de prédiction : normalisés (somme 1) sur les N_p sorties
+        # commandables de t+d à t+d+N_p-1, puis multipliés par le gain.
+        raw_pred = p.pred_weight_base ** np.arange(n_pred)
+        self.w_pred = p.pred_weight_gain * raw_pred / np.sum(raw_pred)
 
         # Poids de commande normalisés (somme 1) x gain.
         raw_cmd = p.cmd_weight_base ** np.arange(n_ctrl)
         self.profile_cmd = raw_cmd / np.sum(raw_cmd)
         self.w_cmd = p.cmd_weight_gain * self.profile_cmd
 
-        self.water_history: list[float] = [0.0] * int(p.delay_samples)
+        self.water_history: list[float] = [0.0] * delay
 
         # Modèle affine utilisé pour initialiser l'optimisation non linéaire
         # (prise en compte de la saturation/du plancher T_eau >= T_int).
-        self.A_pow_h = ah ** np.arange(1, n_pred + 1)
-        self.M_h = np.zeros((n_pred, n_pred))
-        for i in range(n_pred):
+        # Les prédictions couvrent la fenêtre totale d + N_p ; seules les
+        # sorties à partir du pas d sont commandables et pondérées.
+        total = self.total_pred
+        self.A_pow_h = ah ** np.arange(1, total + 1)
+        self.M_h = np.zeros((total, total))
+        for i in range(total):
             for k in range(i + 1):
                 self.M_h[i, k] = (ah ** (i - k)) * (1.0 - ah)
-        self.S_u = np.zeros((n_pred, n_ctrl))
-        for k in range(n_pred):
-            self.S_u[k, min(k, n_ctrl - 1)] = 1.0
+        self.S_u = np.zeros((total, n_ctrl))
+        for k in range(delay, total):
+            self.S_u[k, min(k - delay, n_ctrl - 1)] = 1.0
         self.P = p.gain_heating * (self.M_h @ self.S_u) / p.water_gain
+        self.P = self.P[delay:, :]
         self.tw_base = p.water_offset_c / p.water_gain
         self._bounds = [(p.u_min, p.u_max)] * n_ctrl
+
+    def _delay_buffer(self, xh0: float) -> list[float]:
+        delay = int(self.p.delay_samples)
+        if delay <= 0:
+            return []
+        buf = list(self.water_history)
+        if len(buf) < delay:
+            fill = float(buf[0]) if buf else float(xh0)
+            buf = [fill] * (delay - len(buf)) + buf
+        return buf[-delay:]
 
     def reset_water_history(self, twater0: float) -> None:
         self.water_history = [float(twater0)] * int(self.p.delay_samples)
@@ -217,9 +245,10 @@ class MPCController:
     def _predict_outdoor(self, xo0: float, text_seq: np.ndarray) -> np.ndarray:
         p = self.p
         ao = p.a_outdoor
-        xo_pred = np.zeros(p.n_pred)
+        total = self.total_pred
+        xo_pred = np.zeros(total)
         m = 1.0 - ao
-        for i in range(p.n_pred):
+        for i in range(total):
             xo_pred[i] = (ao ** (i + 1)) * xo0 + m * sum(
                 (ao ** (i - k)) * float(text_seq[k]) for k in range(i + 1)
             )
@@ -227,9 +256,17 @@ class MPCController:
 
     def _affine_initial(self, xh0, xo0, xo_pred, text_seq, tint_ref, u_prev):
         p = self.p
-        n_pred, n_ctrl = p.n_pred, p.n_ctrl
-        xh_base = self.A_pow_h * xh0 + self.M_h @ np.full(n_pred, self.tw_base)
-        q = p.gain_heating * xh_base + p.gain_outdoor * xo_pred
+        n_ctrl = p.n_ctrl
+        delay = int(p.delay_samples)
+        # Pendant le retard, la température d'eau appliquée est connue
+        # (historique) ; ensuite on utilise la commande affine tw_base + u/gain.
+        tw_used_base = np.full(self.total_pred, self.tw_base)
+        if delay > 0:
+            tw_used_base[:delay] = self._delay_buffer(xh0)
+        xh_base = self.A_pow_h * xh0 + self.M_h @ tw_used_base
+        q_all = p.gain_heating * xh_base + p.gain_outdoor * xo_pred
+        # Ne conserver que les sorties réellement commandables t+d .. t+d+N_p-1.
+        q = q_all[delay:]
         rows = []
         rhs = []
         sw = np.sqrt(self.w_pred)[:, None]
@@ -258,16 +295,13 @@ class MPCController:
     def _rollout(self, xh0, xo0, text_seq, u_seq):
         p = self.p
         ah, ao = p.a_heating, p.a_outdoor
-        n_pred, n_ctrl = p.n_pred, p.n_ctrl
+        n_ctrl = p.n_ctrl
         delay = int(p.delay_samples)
-        buf = list(self.water_history)
-        if len(buf) < delay:
-            buf = [float(buf[0]) if buf else float(xh0)] * (delay - len(buf)) + buf
-        elif len(buf) > delay:
-            buf = buf[-delay:]
-        pred = np.empty(n_pred)
+        total = self.total_pred
+        buf = self._delay_buffer(xh0)
+        pred = np.empty(total)
         xh, xo = float(xh0), float(xo0)
-        for i in range(n_pred):
+        for i in range(total):
             uk = float(u_seq[min(i, n_ctrl - 1)])
             tint_now = p.gain_heating * xh + p.gain_outdoor * xo
             tw_eff = p.effective_water_temp(uk, tint_now)
@@ -279,7 +313,8 @@ class MPCController:
             xh = ah * xh + (1.0 - ah) * tw_used
             xo = ao * xo + (1.0 - ao) * float(text_seq[i])
             pred[i] = p.gain_heating * xh + p.gain_outdoor * xo
-        return pred
+        # Retourne uniquement les sorties réellement commandables et pondérées.
+        return pred[delay:]
 
     def _cost(self, u_seq, xh0, xo0, text_seq, tint_ref, u_prev):
         p = self.p
@@ -300,6 +335,12 @@ class MPCController:
         p = self.p
         xh0, xo0 = state
         text_seq = np.asarray(text_forecast, dtype=float)
+        if text_seq.size < self.total_pred:
+            raise ValueError(
+                f"Prévision Text trop courte : {text_seq.size} pas fournis, "
+                f"{self.total_pred} requis (d + N_p)"
+            )
+        text_seq = text_seq[:self.total_pred]
         xo_pred = self._predict_outdoor(xo0, text_seq)
         x0 = self._affine_initial(xh0, xo0, xo_pred, text_seq, tint_ref, u_prev)
         # Raffinement avec le modèle réel (plancher T_eau >= T_int et arrêt à 0 %).
@@ -350,10 +391,11 @@ def run_simulation(params: Params, name: str, tint0: float, text0: float,
     u_prev = 0.0
 
     for k in range(n_steps):
-        # Prévision de Text sur l'horizon, elle aussi quantifiée à 0,1 °C.
+        # Prévision de Text sur la fenêtre totale (retard + sorties
+        # commandables), elle aussi quantifiée à 0,1 °C.
         fc = p.quantize_temp(np.array([
             outdoor_fn((times_s[k] + j * p.dt_s) / 3600.0)
-            for j in range(p.n_pred)
+            for j in range(p.total_pred_steps)
         ]))
         u_seq = ctrl.compute(
             state=(xh_hat, xo_hat),
