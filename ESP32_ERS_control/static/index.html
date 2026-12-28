@@ -13,6 +13,7 @@
 <p class="clock">Heure UTC : <span id="utc">--</span></p>
 
 <div class="card summary-card">
+<div class="summary-item"><span class="summary-label">Mode de fonctionnement</span><span id="summary_mode" class="summary-value summary-mode">--</span></div>
 <div class="summary-item"><span class="summary-label">Température intérieure</span><span id="summary_tint" class="summary-value">--</span></div>
 <div class="summary-item"><span class="summary-label">Consigne courante</span><span id="summary_setpoint" class="summary-value">--</span></div>
 <div class="summary-item"><span class="summary-label">Commande courante</span><span id="summary_cmd" class="summary-value">--</span></div>
@@ -48,27 +49,54 @@
 </div>
 </div>
 
-<div class="card">
-<h2>Régulation MPC</h2>
-<p class="line">Mode de fonctionnement : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
-<p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
-<p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
-<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span> | Tendance Text utilisée : <span id="text_trend" class="val">--</span></p>
-<p class="line">Jour/Nuit : phase <span id="dn_phase" class="val">--</span> | consigne courante <span id="dn_current" class="val">--</span> °C | jour <span id="dn_day_lbl" class="val">--</span> °C (passage <span id="dn_day_start_lbl" class="val">--</span> UTC) | nuit <span id="dn_night_lbl" class="val">--</span> °C (passage <span id="dn_night_start_lbl" class="val">--</span> UTC)</p>
-<h2 style="margin-top:14px">Mode Régulation (consigne unique)</h2>
-<form id="form-auto" method="get" action="/auto" class="admin-only" hidden>
+<div class="card admin-only" id="mode_card" hidden>
+<h2>Mode de fonctionnement</h2>
+<p class="sub">Mode actif : <span id="mode_active" class="val">--</span>. Sélectionnez le mode souhaité ci-dessous, renseignez ses paramètres puis cliquez sur le bouton d'application.</p>
+<div class="mode-picker" role="radiogroup" aria-label="Mode de fonctionnement">
+<label class="mode-option" id="opt_stop"><input type="radio" name="op_mode" id="op_mode_stop" value="stop"><span class="mode-option-body"><span class="mode-option-title">Arrêt</span><span class="mode-option-desc">HORS GEL 0 % puis plus aucun envoi</span></span></label>
+<label class="mode-option" id="opt_manual"><input type="radio" name="op_mode" id="op_mode_manual" value="manual"><span class="mode-option-body"><span class="mode-option-title">Manuel</span><span class="mode-option-desc">Commande ERS directe, répétée toutes les 10 min</span></span></label>
+<label class="mode-option" id="opt_auto"><input type="radio" name="op_mode" id="op_mode_auto" value="auto" checked><span class="mode-option-body"><span class="mode-option-title">Régulation</span><span class="mode-option-desc">MPC avec une consigne unique</span></span></label>
+<label class="mode-option" id="opt_day_night"><input type="radio" name="op_mode" id="op_mode_day_night" value="day_night"><span class="mode-option-body"><span class="mode-option-title">Jour/Nuit</span><span class="mode-option-desc">MPC avec consignes jour et nuit et transitions progressives</span></span></label>
+</div>
+<div class="mode-panel" id="panel-stop">
+<h3>Mode Arrêt</h3>
+<p class="sub">Au passage en mode Arrêt, une commande HORS GEL 0 % est envoyée (deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée.</p>
+<form id="form-stop" method="get" action="/stop" class="mode-form">
+<div class="btn-row">
+<button type="submit" class="secondary mode-apply">Activer l'arrêt</button>
+<span id="stop_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<div class="mode-panel" id="panel-manual" hidden>
+<h3>Mode Manuel (débraye le MPC)</h3>
+<p class="sub">La commande choisie est envoyée immédiatement puis répétée toutes les 10 min.</p>
+<form id="form-manual" method="get" action="/cmd" class="mode-form">
+<label>Mode de commande ERS : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<label>Consigne (%) : <input id="consigne" name="consigne" type="number" min="0" max="100" step="1" value="0"></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Envoyer en manuel</button>
+<span id="manual_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<div class="mode-panel" id="panel-auto">
+<h3>Mode Régulation (consigne unique)</h3>
+<p class="sub">Le MPC régule la température intérieure autour d'une consigne unique.</p>
+<form id="form-auto" method="get" action="/auto" class="mode-form">
 <label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
 <label>Commande max (%) : <input id="max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
-<label>Mode de commande : <select id="auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<label>Mode de commande ERS : <select id="auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <div class="btn-row">
-<button type="submit">Activer la régulation</button>
+<button type="submit" class="mode-apply">Activer la régulation</button>
 <span id="auto_state" class="apply-state state-standby">standby</span>
 </div>
 </form>
-<p class="sub admin-only" id="auto_msg" hidden></p>
-<h2 style="margin-top:14px">Mode Jour/Nuit (régulation MPC à consigne variable)</h2>
+</div>
+<div class="mode-panel" id="panel-day_night" hidden>
+<h3>Mode Jour/Nuit (régulation MPC à consigne variable)</h3>
 <p class="sub">Les heures de changement sont en UTC. La transition est centrée sur l'heure de changement et évolue par pas à pente constante.</p>
-<form id="form-day_night" method="get" action="/day_night" class="admin-only" hidden>
+<form id="form-day_night" method="get" action="/day_night" class="mode-form">
 <label>Consigne jour (°C) : <input id="dn_day_setpoint" name="dn_day_setpoint" type="number" min="5" max="30" step="0.1" value="20.0"></label>
 <label>Consigne nuit (°C) : <input id="dn_night_setpoint" name="dn_night_setpoint" type="number" min="5" max="30" step="0.1" value="17.0"></label>
 <label>Passage nuit→jour (UTC) : <input id="dn_day_start" name="dn_day_start" type="time" value="07:00"></label>
@@ -76,26 +104,23 @@
 <label>Durée transition (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
 <label>Nombre de pas : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
 <label>Commande max (%) : <input id="dn_max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
-<label>Mode de commande : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<label>Mode de commande ERS : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <div class="btn-row">
-<button type="submit">Activer Jour/Nuit</button>
+<button type="submit" class="mode-apply">Activer Jour/Nuit</button>
 <span id="dn_state" class="apply-state state-standby">standby</span>
 </div>
 </form>
-<h2 style="margin-top:14px">Mode Arrêt</h2>
-<p class="sub">Au passage en mode Arrêt, une commande HORS GEL 0 % est envoyée (deux groupes ERS), puis plus aucune commande n'est envoyée.</p>
-<form id="form-stop" method="get" action="/stop" class="admin-only" hidden>
-<div class="btn-row">
-<button type="submit" class="secondary">Arrêt (HORS GEL 0 % puis plus d'envoi)</button>
-<span id="stop_state" class="apply-state state-standby">standby</span>
 </div>
-</form>
-<h2 style="margin-top:14px">Mode Manuel (débraye le MPC)</h2>
-<form id="form-manual" method="get" action="/cmd" class="admin-only" hidden>
-<label>Mode : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
-<label>Consigne : <input id="consigne" name="consigne" type="number" min="0" max="100" value="0"> %</label>
-<button type="submit">Envoyer en manuel</button>
-</form>
+<p class="sub" id="auto_msg"></p>
+</div>
+
+<div class="card">
+<h2>Régulation MPC</h2>
+<p class="line">Mode de fonctionnement : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
+<p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
+<p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
+<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span> | Tendance Text utilisée : <span id="text_trend" class="val">--</span></p>
+<p class="line">Jour/Nuit : phase <span id="dn_phase" class="val">--</span> | consigne courante <span id="dn_current" class="val">--</span> °C | jour <span id="dn_day_lbl" class="val">--</span> °C (passage <span id="dn_day_start_lbl" class="val">--</span> UTC) | nuit <span id="dn_night_lbl" class="val">--</span> °C (passage <span id="dn_night_start_lbl" class="val">--</span> UTC)</p>
 <p class="line">Commande : <span id="cmd_status">Aucune commande</span></p>
 <p class="line">Temps depuis la dernière commande : <span id="elapsed">--</span></p>
 </div>

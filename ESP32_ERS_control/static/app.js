@@ -1,8 +1,28 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
 var dirty={auto:false,manual:false,cfg:false,dn:false};
-var applyState={auto:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby'};
-var applyTimers={auto:null,config:null,password:null,dn:null,stop:null};
+var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby'};
+var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null};
 var isAdmin=null;
+var opModeTouched=false;
+var OP_MODES=['stop','manual','auto','day_night'];
+var MODE_LABELS={stop:'ARRÊT',manual:'MANUEL',auto:'RÉGULATION (MPC)',day_night:'JOUR/NUIT (MPC)'};
+function showModePanel(mode){
+  for(var i=0;i<OP_MODES.length;i++){
+    var m=OP_MODES[i];
+    var p=document.getElementById('panel-'+m);
+    if(p){p.hidden=(m!==mode);}
+    var r=document.getElementById('op_mode_'+m);
+    var o=document.getElementById('opt_'+m);
+    if(o){o.className='mode-option'+((r&&r.checked)?' selected':'');}
+  }
+}
+function selectOpMode(mode){
+  for(var i=0;i<OP_MODES.length;i++){
+    var r=document.getElementById('op_mode_'+OP_MODES[i]);
+    if(r){r.checked=(OP_MODES[i]===mode);}
+  }
+  showModePanel(mode);
+}
 function updateAuthUI(){
   var admin=!!isAdmin;
   var els=document.querySelectorAll('.admin-only');
@@ -38,7 +58,7 @@ function trackForm(id,dirtyKey,stateKey){
 }
 trackForm('form-auto','auto','auto');
 trackForm('form-day_night','dn','dn');
-trackForm('form-manual','manual',null);
+trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
@@ -54,12 +74,10 @@ function applyData(d){
   var errEl=document.getElementById('err');
   if(errEl){errEl.className=(d.err==='Aucune')?'ok':'err';}
   setText('cmd_status',d.status);setText('elapsed',d.elapsed);
-  var cmLabel=String(d.control_mode||'--');
-  if(d.control_mode==='auto'){cmLabel='RÉGULATION (MPC)';}
-  else if(d.control_mode==='day_night'){cmLabel='JOUR/NUIT (MPC)';}
-  else if(d.control_mode==='manual'){cmLabel='MANUEL';}
-  else if(d.control_mode==='stop'){cmLabel='ARRÊT';}
+  var cmLabel=MODE_LABELS[d.control_mode]||String(d.control_mode||'--');
   setText('control_mode',cmLabel);
+  setText('summary_mode',cmLabel);
+  setText('mode_active',cmLabel);
   setText('mpc_model',d.mpc_model);
   setText('indoor_state',d.indoor_ok?'OK':'absent');
   setText('outdoor_state',d.outdoor_ok?'OK':'absent (repli Tint seul)');
@@ -143,6 +161,7 @@ function applyData(d){
     for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
     if(d.mpc_params.hyst_enabled!==undefined){setSelect('cfg_hyst_enabled',d.mpc_params.hyst_enabled,'cfg');}
   }
+  if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
 }
 function refreshData(){
   var ctrl=null;var timer=null;var opts={cache:'no-store'};
@@ -157,15 +176,25 @@ function formQuery(f){
   }
   return parts.join('&');
 }
+function fetchWithTimeout(url,opts,timeoutMs){
+  opts=opts||{};
+  if(typeof AbortController==='undefined'){return fetch(url,opts);}
+  var ctrl=new AbortController();
+  var timer=setTimeout(function(){ctrl.abort();},timeoutMs||6000);
+  opts.signal=ctrl.signal;
+  return fetch(url,opts).then(function(r){clearTimeout(timer);return r;},function(e){clearTimeout(timer);throw e;});
+}
 function submitForm(kind,form){
   if(applyState[kind]==='en cours'){return;}
   var action=form.getAttribute('action')||'/';
   var q=formQuery(form);
   var url=action+(q?('?'+q):'');
   setApplyState(kind,'en cours');
-  fetch(url,{cache:'no-store',credentials:'same-origin'}).then(function(r){
+  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000).then(function(r){
     if(!r.ok){throw new Error('HTTP '+r.status);}
-    return fetch('/data',{cache:'no-store',credentials:'same-origin'});
+    return r.text();
+  }).then(function(){
+    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000);
   }).then(function(r){return r.json();}).then(function(d){
     var ok;
     if(kind==='auto'){
@@ -174,6 +203,9 @@ function submitForm(kind,form){
     }else if(kind==='dn'){
       ok=(d.control_mode==='day_night'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
       dirty.dn=false;
+    }else if(kind==='manual'){
+      ok=(d.control_mode==='manual'&&(!d.status||d.status.indexOf('Erreur')!==0));
+      dirty.manual=false;
     }else if(kind==='stop'){
       ok=(d.control_mode==='stop');
     }else{
@@ -187,12 +219,20 @@ function submitForm(kind,form){
   });
 }
 (function(){
+  for(var mi=0;mi<OP_MODES.length;mi++){
+    (function(m){
+      var r=document.getElementById('op_mode_'+m);
+      if(r){r.addEventListener('change',function(){if(r.checked){opModeTouched=true;showModePanel(m);}});}
+    })(OP_MODES[mi]);
+  }
   var fa=document.getElementById('form-auto');
   if(fa){fa.addEventListener('submit',function(e){e.preventDefault();submitForm('auto',fa);});}
   var fdn=document.getElementById('form-day_night');
   if(fdn){fdn.addEventListener('submit',function(e){e.preventDefault();submitForm('dn',fdn);});}
   var fstop=document.getElementById('form-stop');
   if(fstop){fstop.addEventListener('submit',function(e){e.preventDefault();submitForm('stop',fstop);});}
+  var fm=document.getElementById('form-manual');
+  if(fm){fm.addEventListener('submit',function(e){e.preventDefault();submitForm('manual',fm);});}
   var fc=document.getElementById('form-config');
   if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
   var fl=document.getElementById('form-login');

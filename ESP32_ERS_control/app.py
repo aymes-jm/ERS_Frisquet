@@ -2185,6 +2185,13 @@ def send_http_redirect(conn, extra_headers=""):
     conn.sendall(body)
 
 
+def send_action_response(conn, ajax, extra_headers=""):
+    if ajax:
+        send_http_json(conn, "200 OK", '{"ok":true}', extra_headers)
+    else:
+        send_http_redirect(conn, extra_headers)
+
+
 def send_http_json(conn, status, json_text, extra_headers=""):
     body = json_text.encode("utf-8")
     header = (
@@ -2364,25 +2371,26 @@ def handle_http(srv):
                                '{"ok":false,"error":"Administrateur requis"}')
                 return
 
+        ajax = headers.get("x-requested-with", "").lower() == "fetch"
         if route == "/cmd" or route == "/manual":
             schedule_command(query)
-            send_http_redirect(conn)
+            send_action_response(conn, ajax)
             return
         if route == "/auto":
             apply_auto_config(query)
-            send_http_redirect(conn)
+            send_action_response(conn, ajax)
             return
         if route == "/day_night":
             apply_day_night_config(query)
-            send_http_redirect(conn)
+            send_action_response(conn, ajax)
             return
         if route == "/stop":
             enter_stop_mode()
-            send_http_redirect(conn)
+            send_action_response(conn, ajax)
             return
         if route == "/config":
             apply_mpc_config(query)
-            send_http_redirect(conn)
+            send_action_response(conn, ajax)
             return
 
         header_extra = ""

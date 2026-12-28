@@ -241,12 +241,18 @@ Routes d'authentification :
   passe et invalide les autres sessions.
 
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
-  `static/index.html` ; bandeau en haut avec mode de fonctionnement, consigne
-  courante (°C, `manuel` ou `arrêt`) et commande courante (% + Tchauffage),
-  état capteurs/MPC, phase et consigne Jour/Nuit, formulaires Régulation,
-  Jour/Nuit, Arrêt, Manuel et configuration MPC, deux graphiques 6 h et
-  description complète des modes, des paramètres, du modèle comportemental et
-  de la loi de commande MPC.
+  `static/index.html` ; bandeau en haut avec mode de fonctionnement en cours,
+  température intérieure, consigne courante (°C, `manuel` ou `arrêt`) et
+  commande courante (% + Tchauffage), état capteurs/MPC, phase et consigne
+  Jour/Nuit, carte « Mode de fonctionnement » avec sélection par boutons
+  radios (Arrêt, Manuel, Régulation, Jour/Nuit) n'affichant que le formulaire
+  du mode choisi et des boutons d'application alignés avec leur état
+  `standby` / `en cours` / `appliqué`, configuration MPC, deux graphiques 6 h
+  et description complète des modes, des paramètres, du modèle comportemental
+  et de la loi de commande MPC. Les soumissions AJAX des formulaires de mode
+  envoient l'en-tête `X-Requested-With: fetch` et reçoivent une réponse JSON
+  courte (sans redirection ni rechargement de page) avec un délai maximal
+  côté navigateur pour ne jamais rester bloqué en `en cours`.
 - `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active le mode Régulation
   (MPC consigne unique) et choisit le mode de commande ERS (ECO par défaut) —
   admin requis.
@@ -262,9 +268,11 @@ Routes d'authentification :
   paramètres Jour/Nuit (`dn_*`), les paramètres thermiques par mode
   (`tau_heating_h_eco`, etc.) et ceux du cyclage du circulateur
   (`hyst_enabled`, `hyst_delta_c`, etc.) — admin requis.
-- Les boutons de Régulation, Jour/Nuit, Arrêt et « Appliquer la configuration
-  MPC » affichent à leur droite l'état de la demande : `standby`, `en cours`
-  ou `appliqué` (retour automatique à `standby` après 5 s).
+- Les boutons d'application des modes (Régulation, Jour/Nuit, Arrêt, Manuel)
+  et « Appliquer la configuration MPC » affichent à leur droite l'état de la
+  demande : `standby`, `en cours` ou `appliqué` (retour automatique à
+  `standby` après 5 s ; retour à `standby` en cas d'erreur ou de délai
+  réseau dépassé).
 - `/data` : état JSON temps réel (capteurs, `control_mode`, statut MPC,
   commande active, `Tchauffage` estimé, indicateur `is_admin`, estimations
   `estim.heat` / `estim.text` avec incertitudes, et pour les nouveaux modes :
