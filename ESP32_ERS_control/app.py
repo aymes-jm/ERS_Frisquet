@@ -39,6 +39,7 @@ except ImportError:
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
 HTTP_PORT = 80
+WDT_TIMEOUT_MS = 15000      # watchdog matériel/logiciel de la tâche principale
 
 # Capteurs d'environnement intérieur et extérieur sur le serveur MQTT
 MQTT_HOST = "192.168.1.7"
@@ -2927,6 +2928,17 @@ def main():
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
     next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
 
+    # Watchdog de la tâche principale : réinitialise l'ESP32 si la boucle
+    # principale ne se réarme pas dans le délai imparti.
+    wdt = None
+    try:
+        import machine as _machine
+        if hasattr(_machine, "WDT"):
+            wdt = _machine.WDT(0, WDT_TIMEOUT_MS)
+            print("WDT OK", WDT_TIMEOUT_MS)
+    except Exception as e:
+        print("WDT ERR", repr(e))
+
     while True:
         now_ms = time.ticks_ms()
 
@@ -3300,6 +3312,13 @@ def main():
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000)
                 else:
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        if wdt is not None:
+            try:
+                wdt.feed()
+            except Exception as e:
+                print("WDT FEED ERR", repr(e))
+                wdt = None
 
         time.sleep_ms(5)
 

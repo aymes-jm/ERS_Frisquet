@@ -21,6 +21,10 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
   `index.html` pour que le chargement de la page n'ouvre qu'une seule
   connexion TCP (les routes `/style.css` et `/app.js` restent disponibles).
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
+- Watchdog : `machine.WDT` est activé dans la boucle principale avec un délai
+  de 15 s ; la boucle est réarmée à chaque itération et l'ESP32 redémarre
+  automatiquement en cas de blocage (le mode et les paramètres persistés sont
+  rechargés au démarrage).
   (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
 - `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
   `app.py`, `control.py`, `ers_tx.py` et copie des fichiers
