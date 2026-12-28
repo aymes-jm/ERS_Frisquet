@@ -67,9 +67,14 @@ def build_frame(frame_index, mode, setpoint, battery):
 # émission, ce qui pouvait faire grandir le tas MicroPython aux dépens du
 # tas IDF utilisé par le WiFi/lwIP.
 _PULSE_VALUE_CACHE = {}
+_RMT_PULSE_VALUES = tuple(i * HALF_BIT_US for i in range(8))
+_MAX_PULSES = 192
+_PULSE_BUF = [0] * _MAX_PULSES
 
 
 def _pulse_value(cells, half_bit_us):
+    if half_bit_us == HALF_BIT_US and cells < 8:
+        return _RMT_PULSE_VALUES[cells]
     key = (half_bit_us, cells)
     val = _PULSE_VALUE_CACHE.get(key)
     if val is None:
@@ -125,8 +130,9 @@ def frame_pulse_durations(frame, half_bit_us=HALF_BIT_US):
     return [_pulse_value(cells, half_bit_us) for _, cells in runs]
 
 
-def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
-    out = []
+def _fill_frame_pulses(frame, out, half_bit_us=HALF_BIT_US):
+    'Remplit out[0:count] des durées de trame et retourne count.'
+    count = 0
     state = 0
     bitstuff_count = 0
     cur_level = -1
@@ -141,7 +147,8 @@ def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
                 cur_cells += 1
             else:
                 if cur_cells:
-                    out.append(_pulse_value(cur_cells, half_bit_us))
+                    out[count] = _pulse_value(cur_cells, half_bit_us)
+                    count += 1
                 cur_level = state
                 cur_cells = 1
 
@@ -150,7 +157,8 @@ def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
             if state == cur_level:
                 cur_cells += 1
             else:
-                out.append(_pulse_value(cur_cells, half_bit_us))
+                out[count] = _pulse_value(cur_cells, half_bit_us)
+                count += 1
                 cur_level = state
                 cur_cells = 1
 
@@ -164,14 +172,33 @@ def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
                     if state == cur_level:
                         cur_cells += 1
                     else:
-                        out.append(_pulse_value(cur_cells, half_bit_us))
+                        out[count] = _pulse_value(cur_cells, half_bit_us)
+                        count += 1
                         cur_level = state
                         cur_cells = 1
                     cur_cells += 1
                     bitstuff_count = 0
     if cur_cells:
-        out.append(_pulse_value(cur_cells, half_bit_us))
+        out[count] = _pulse_value(cur_cells, half_bit_us)
+        count += 1
+    return count
+
+
+def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
+    out = [0] * _MAX_PULSES
+    n = _fill_frame_pulses(frame, out, half_bit_us)
+    del out[n:]
     return out
+
+
+def _prepare_pulse_buf(frame, half_bit_us=HALF_BIT_US):
+    'Prépare la liste réutilisée _PULSE_BUF (longueur exacte, sans allouer).'
+    while len(_PULSE_BUF) < _MAX_PULSES:
+        _PULSE_BUF.append(0)
+    n = _fill_frame_pulses(frame, _PULSE_BUF, half_bit_us)
+    if len(_PULSE_BUF) > n:
+        del _PULSE_BUF[n:]
+    return _PULSE_BUF
 
 class ERSTransmitter:
     def __init__(self, pin_no=TX_PIN, use_rmt=True):
@@ -199,7 +226,7 @@ class ERSTransmitter:
     # --- Émission par RMT (chemin normal ESP32) ---
     def _send_frame_rmt(self, frame, durations=None):
         if durations is None:
-            durations = frame_pulse_durations(frame, HALF_BIT_US)
+            durations = _prepare_pulse_buf(frame, HALF_BIT_US)
         self._rmt.write_pulses(durations, True)
         # Une trame dure ~0,25 s : borner l'attente pour ne jamais bloquer
         # indéfiniment la boucle principale si le périphérique RMT se bloque.
@@ -262,26 +289,22 @@ class ERSTransmitter:
             raise ValueError("batterie invalide")
 
         frames = [build_frame(idx, mode, setpoint, battery) for idx in range(3)]
-        # Une seule liste de durées est conservée à la fois ; celle de la
-        # trame suivante est calculée pendant l'attente de l'intervalle de
-        # 250 ms, ce qui préserve la cadence tout en divisant le pic mémoire.
-        pulses = None
+        # Liste de durées réutilisée d'une trame à l'autre (capacité conservée
+        # après troncature) : aucune allocation de liste pendant l'émission.
         if self._rmt is not None:
-            pulses = _frame_pulse_list(frames[0], HALF_BIT_US)
+            _prepare_pulse_buf(frames[0], HALF_BIT_US)
 
         for idx in range(3):
             start_us = time.ticks_us()
             if self._rmt is not None:
-                self._send_frame_rmt(frames[idx], pulses)
+                self._send_frame_rmt(frames[idx], _PULSE_BUF)
             else:
                 self.send_frame(frames[idx])
 
             if idx < 2:
                 deadline = time.ticks_add(start_us, FRAME_INTERVAL_US)
-                next_pulses = None
                 if self._rmt is not None:
-                    next_pulses = _frame_pulse_list(frames[idx + 1],
-                                                    HALF_BIT_US)
+                    _prepare_pulse_buf(frames[idx + 1], HALF_BIT_US)
                 while True:
                     remaining = time.ticks_diff(deadline, time.ticks_us())
                     if remaining <= 0:
@@ -290,7 +313,6 @@ class ERSTransmitter:
                         time.sleep_ms(1)
                     elif remaining > 100:
                         time.sleep_us(50)
-                pulses = next_pulses
 
         if self._rmt is None:
             self.pin.value(0)

@@ -323,8 +323,8 @@ Routes d'authentification :
   sans rechargement complet de la page (un seul chargement des assets), et le
   polling standard n'inclut plus `mpc_params` (chargé uniquement en mode admin)
   pour alléger les réponses `/data`.
-  Côté ESP32, le serveur HTTP est un **automate non bloquant** à 2 connexions
-  maximum, avec une seule émission de réponse à la fois : lecture, écriture
+  Côté ESP32, le serveur HTTP est un **automate non bloquant** à 1 connexion
+  cliente maximum et une seule émission de réponse à la fois : lecture, écriture
   non bloquante par fragments (fichiers statiques par blocs de 512 octets,
   JSON en `chunked` par blocs de ~300 octets) et attente du FIN client se font
   par petits pas dans la boucle principale, sans jamais la bloquer. Les délais
@@ -374,7 +374,8 @@ Routes d'authentification :
   `dn_day_setpoint`, `dn_night_setpoint`, `dn_day_start`, `dn_night_start`,
   `dn_transition_h`, `dn_steps`, `dn_current_setpoint`, `dn_phase`,
   `effective_setpoint` — consigne effectivement appliquée par le MPC, `null`
-  en Manuel/Arrêt).
+  en Manuel/Arrêt ; `mem` — état mémoire courant : `gc_free`, `gc_alloc`,
+  `idf_total`, `idf_free`, `idf_largest`, `idf_min`).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`

@@ -78,10 +78,10 @@ SESSION_TTL_MS = 12 * 3600 * 1000
 MAX_SESSIONS = 4
 PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
-# Serveur HTTP non bloquant à petit nombre de connexions (2 max) et un seul
+# Serveur HTTP non bloquant à une seule connexion cliente et un seul
 # émetteur de réponse à la fois : les tampons lwIP restent bornés même avec
 # un client WAN lent, sans jamais bloquer la boucle principale ni le WDT.
-HTTP_MAX_CLIENTS = 2
+HTTP_MAX_CLIENTS = 1
 HTTP_READ_TIMEOUT_MS = 800
 HTTP_RESPONSE_MAX_MS = 10000
 HTTP_WRITE_STALL_MS = 2000
@@ -1814,7 +1814,36 @@ def stream_data_json(is_admin=False, full=False):
     yield admin_s
     yield ',"estim":'
     yield _estim_json()
+    yield ',"mem":'
+    for piece in stream_mem_json():
+        yield piece
     yield "}"
+
+def stream_mem_json():
+    gc.collect()
+    try:
+        import esp32
+        hi = esp32.idf_heap_info(esp32.HEAP_DATA)[-1]
+        idf_total = hi[0]
+        idf_free = hi[1]
+        idf_largest = hi[2]
+        idf_min = hi[3]
+    except Exception:
+        idf_total = idf_free = idf_largest = idf_min = 0
+    yield '{"gc_free":'
+    yield str(gc.mem_free())
+    yield ',"gc_alloc":'
+    yield str(gc.mem_alloc())
+    yield ',"idf_total":'
+    yield str(idf_total)
+    yield ',"idf_free":'
+    yield str(idf_free)
+    yield ',"idf_largest":'
+    yield str(idf_largest)
+    yield ',"idf_min":'
+    yield str(idf_min)
+    yield "}"
+
 
 def stream_history_json(part=0):
     now_ms = time.ticks_ms()
@@ -2952,7 +2981,7 @@ def _http_step_send(c, now):
     global _http_sender
     budget = 4096
     while True:
-        if c.out_pos >= len(c.out):
+        if not c.out:
             try:
                 chunk = _http_next_chunk(c)
             except Exception as e:
@@ -2973,7 +3002,9 @@ def _http_step_send(c, now):
             c.out = chunk
             c.out_pos = 0
         try:
-            n = c.conn.write(c.out[c.out_pos:])
+            # Écriture directe du tampon restant : pas de tranche allouée à
+            # chaque EAGAIN pendant qu'un client lent draine la réponse.
+            n = c.conn.write(c.out)
         except OSError as e:
             err = e.args[0] if e.args else 0
             if err in (11, 35):
@@ -2984,6 +3015,10 @@ def _http_step_send(c, now):
         if n is None:
             n = 0
         if n > 0:
+            if n >= len(c.out):
+                c.out = b""
+            else:
+                c.out = c.out[n:]
             c.out_pos += n
             c.last_tx = now
             budget -= n
@@ -3049,7 +3084,8 @@ def handle_http(srv, wdt=None):
             c.last_tx = now
             c.fin_deadline = now
             _http_clients.append(c)
-    for c in list(_http_clients):
+    if _http_clients:
+        c = _http_clients[0]
         st = c.state
         try:
             if st == _HTTP_READ:

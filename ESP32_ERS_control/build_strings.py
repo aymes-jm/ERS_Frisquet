@@ -25,7 +25,7 @@ HOT_FUNCTIONS = {
     "_estim_json", "_utc_str_from_epoch", "_boot_log_stream", "_fmt_hm",
     "utc_now_str", "indoor_sensor_ok", "outdoor_sensor_ok",
     "current_day_night", "day_night_setpoint_for", "_http_static_reader",
-    "_http_send_chunked_frame",
+    "_http_send_chunked_frame", "stream_mem_json",
 }
 HELPER = '''def _S(_i):
     _f = open("/strings.bin", "rb")
