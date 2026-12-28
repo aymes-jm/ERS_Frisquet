@@ -9,6 +9,7 @@
 #   modifiable depuis la section « Paramètres réseau » (persisté /config.json)
 
 from machine import Pin, I2C
+import array
 import network
 import ntptime
 import socket
@@ -45,6 +46,12 @@ LED_PIN = 2
 LED_ON_MS = 200
 READ_PERIOD_MS = 2000
 
+# API REST JSON : historique en RAM des dernières mesures datées
+HISTORY_MAX = 60
+API_HISTORY_DEFAULT = 20
+API_HISTORY_MAX = 32
+HUM_SENTINEL = -32768
+
 REG_ID = 0xD0
 REG_CALIB = 0x88
 REG_CALIB_H1 = 0xA1
@@ -68,7 +75,14 @@ last_hum = None
 last_press = None
 last_error = None
 last_read_utc = "--"
+last_epoch = 0
 ntp_synced = False
+hist_epoch = None
+hist_temp = None
+hist_hum = None
+hist_press = None
+hist_head = 0
+hist_count = 0
 
 
 def _u16(data, i):
@@ -362,6 +376,112 @@ def build_data_json():
     })
 
 
+def init_history():
+    global hist_epoch, hist_temp, hist_hum, hist_press, hist_head, hist_count
+    hist_epoch = array.array('i', [0] * HISTORY_MAX)
+    hist_temp = array.array('h', [0] * HISTORY_MAX)
+    hist_hum = array.array('h', [0] * HISTORY_MAX)
+    hist_press = array.array('i', [0] * HISTORY_MAX)
+    hist_head = 0
+    hist_count = 0
+
+
+def record_measurement(epoch, temp_c, hum_pct, press_hpa):
+    global hist_head, hist_count
+    if hist_epoch is None:
+        init_history()
+    hist_epoch[hist_head] = int(epoch) if epoch else 0
+    hist_temp[hist_head] = int(round(temp_c * 100.0))
+    hist_hum[hist_head] = (
+        HUM_SENTINEL if hum_pct is None else int(round(hum_pct * 100.0)))
+    hist_press[hist_head] = int(round(press_hpa * 100.0))
+    hist_head = (hist_head + 1) % HISTORY_MAX
+    if hist_count < HISTORY_MAX:
+        hist_count += 1
+
+
+def _iso_date(epoch):
+    if not epoch:
+        return None
+    t = time.gmtime(epoch)
+    return "%04d-%02d-%02dT%02d:%02d:%02dZ" % (
+        t[0], t[1], t[2], t[3], t[4], t[5])
+
+
+def _unix_epoch(epoch):
+    if not epoch:
+        return None
+    try:
+        if time.gmtime(0)[0] == 2000:
+            return int(epoch) + 946684800
+    except Exception:
+        pass
+    return int(epoch)
+
+
+def _api_measure(epoch, temp_c, hum_pct, press_hpa):
+    return {
+        "date": _iso_date(epoch),
+        "epoch": _unix_epoch(epoch),
+        "temperature_c": None if temp_c is None else round(float(temp_c), 2),
+        "humidity_pct": None if hum_pct is None else round(float(hum_pct), 2),
+        "pressure_hpa": None if press_hpa is None else round(float(press_hpa), 2),
+    }
+
+
+def build_api_latest_json():
+    data = _api_measure(last_epoch, last_temp, last_hum, last_press)
+    data["device"] = device_name
+    data["valid_count"] = valid_count
+    data["error"] = last_error
+    return json.dumps(data)
+
+
+def build_api_history_json(limit):
+    if hist_epoch is None:
+        init_history()
+    if limit < 1:
+        limit = API_HISTORY_DEFAULT
+    if limit > API_HISTORY_MAX:
+        limit = API_HISTORY_MAX
+    start_count = hist_count - limit
+    if start_count < 0:
+        start_count = 0
+    base = (hist_head - hist_count) % HISTORY_MAX
+    items = []
+    for n in range(start_count, hist_count):
+        idx = (base + n) % HISTORY_MAX
+        epoch = hist_epoch[idx]
+        hum_raw = hist_hum[idx]
+        hum_val = None if hum_raw == HUM_SENTINEL else hum_raw / 100.0
+        item = _api_measure(
+            epoch,
+            hist_temp[idx] / 100.0,
+            hum_val,
+            hist_press[idx] / 100.0,
+        )
+        items.append(item)
+    return json.dumps({
+        "device": device_name,
+        "count": len(items),
+        "measurements": items,
+    })
+
+
+def send_api_json(conn, payload, status="200 OK"):
+    body = payload.encode("utf-8")
+    header = (
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Cache-Control: no-store\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Connection: close\r\n\r\n" % (status, len(body))
+    )
+    conn.sendall(header.encode("utf-8"))
+    conn.sendall(body)
+
+
 def handle_http(srv):
     global device_name, config_msg
     try:
@@ -419,6 +539,19 @@ def handle_http(srv):
             )
             conn.sendall(header.encode("utf-8"))
             conn.sendall(body)
+            return
+
+        if route == "/api/measures" or route == "/api/measurements":
+            params = parse_query(query)
+            if "limit" in params:
+                raw_limit = params.get("limit")
+                try:
+                    limit = int(raw_limit)
+                except Exception:
+                    limit = API_HISTORY_DEFAULT
+                send_api_json(conn, build_api_history_json(limit))
+            else:
+                send_api_json(conn, build_api_latest_json())
             return
 
         static_map = {
@@ -618,9 +751,10 @@ def handle_mdns(mdns_sock, ip_bytes):
 
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
-    global last_read_utc, ntp_synced, device_name
+    global last_read_utc, last_epoch, ntp_synced, device_name
 
     load_config()
+    init_history()
     i2c = I2C(
         scl=Pin(SCL_PIN, Pin.IN, Pin.PULL_UP),
         sda=Pin(SDA_PIN, Pin.IN, Pin.PULL_UP),
@@ -692,8 +826,16 @@ def main():
                         last_hum = hum_pct
                         last_press = press_hpa
                         last_error = None
+                        epoch = 0
                         if ntp_synced:
-                            last_read_utc = utc_now_str()
+                            try:
+                                epoch = int(time.time())
+                            except Exception:
+                                epoch = 0
+                            if epoch:
+                                last_read_utc = utc_now_str()
+                        last_epoch = epoch
+                        record_measurement(epoch, temp_c, hum_pct, press_hpa)
                         if hum_pct is None:
                             print("TEMP=%.2f,PRESS=%.2f" % (
                                 temp_c, press_hpa))

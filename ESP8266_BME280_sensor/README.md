@@ -56,6 +56,45 @@ chaque lecture.
 - `/config?name=<nom>` : enregistre le nom réseau puis redirige vers `/`.
 - `/style.css`, `/app.js` : ressources statiques.
 
+### API REST JSON des mesures datées
+
+- `GET /api/measures` (alias `GET /api/measurements`) : dernière mesure avec sa
+  date UTC :
+
+```json
+{
+  "device": "sensor",
+  "date": "2026-12-28T00:04:39Z",
+  "epoch": 1798416279,
+  "temperature_c": 18.07,
+  "humidity_pct": 56.1,
+  "pressure_hpa": 1009.17,
+  "valid_count": 8,
+  "error": null
+}
+```
+
+- `GET /api/measures?limit=N` : les `N` dernières mesures datées (ordre
+  chronologique croissant, défaut 20, maximum 32), issues d'un historique en
+  RAM des 60 dernières mesures (2 min à 2 s) :
+
+```json
+{
+  "device": "sensor",
+  "count": 2,
+  "measurements": [
+    {"date": "2026-12-28T00:04:37Z", "epoch": 1798416277,
+     "temperature_c": 18.06, "humidity_pct": 56.1, "pressure_hpa": 1009.15},
+    {"date": "2026-12-28T00:04:39Z", "epoch": 1798416279,
+     "temperature_c": 18.07, "humidity_pct": 56.1, "pressure_hpa": 1009.17}
+  ]
+}
+```
+
+Les réponses API contiennent `Content-Type: application/json` et
+`Access-Control-Allow-Origin: *`. La date est au format ISO 8601 UTC
+(`AAAA-MM-JJTHH:MM:SSZ`) ; `epoch` est l'horodatage Unix en secondes.
+
 ## Installation sur le module
 
 Brancher le module D1 mini en USB (ou via un adaptateur USB-série ; pour un
