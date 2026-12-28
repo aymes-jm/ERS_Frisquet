@@ -66,6 +66,8 @@ INDOOR_STALE_MS = 3 * 60 * 1000
 OUTDOOR_STALE_MS = 5 * 60 * 1000
 CONTROL_PERIOD_MS = 10 * 60 * 1000
 CONFIG_PATH = "/config.json"
+BOOT_LOG_PATH = "/boots.json"
+BOOT_LOG_MAX = 8
 ESTIM_PATH = "/estim.json"
 ESTIM_SAMPLE_MS = 5 * 60 * 1000
 ESTIM_MIN_SAMPLES = 12
@@ -183,6 +185,11 @@ temp_stop_c = 20.0           # seuil de température intérieure (°C)
 web_last_seen_ms = None      # dernière requête web reçue
 security_msg = ""
 safety_status = "Aucune"
+# --- Historique des démarrages ---
+boot_log = []                # [[cause_code, epoch_s ou None], ...]
+_boot_start_ticks_ms = None
+_boot_log_index = None
+_boot_log_stamped = None
 
 # Paramètres MPC réglables (bornes), les tailles max de buffers, le pas de
 # temps, la quantification capteur et la calibration actionneur sont figés.
@@ -1480,6 +1487,119 @@ def _mpc_params_json():
     return "{" + ",".join(parts) + "}"
 
 
+def _read_reset_cause():
+    try:
+        import machine
+        if hasattr(machine, "reset_cause"):
+            return machine.reset_cause()
+    except Exception:
+        pass
+    return None
+
+
+def _reset_cause_code(cause):
+    if cause is None:
+        return "UNKNOWN"
+    try:
+        import machine
+        if cause == getattr(machine, "WDT_RESET", -999):
+            return "WDT"
+        if cause == getattr(machine, "PWRON_RESET", -999):
+            return "PWRON"
+        if cause == getattr(machine, "HARD_RESET", -999):
+            return "HARD"
+        if cause == getattr(machine, "SOFT_RESET", -999):
+            return "SOFT"
+        if cause == getattr(machine, "DEEPSLEEP_RESET", -999):
+            return "DEEPSLEEP"
+    except Exception:
+        pass
+    return "UNKNOWN"
+
+
+def _boot_log_load():
+    global boot_log
+    boot_log = []
+    try:
+        with open(BOOT_LOG_PATH, "r") as fh:
+            raw = json.loads(fh.read())
+        if isinstance(raw, list):
+            for item in raw[-BOOT_LOG_MAX:]:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    c = str(item[0])
+                    t = item[1]
+                    try:
+                        t = int(t) if t is not None else None
+                    except Exception:
+                        t = None
+                    boot_log.append([c, t])
+    except Exception:
+        boot_log = []
+
+
+def _boot_log_save():
+    try:
+        with open(BOOT_LOG_PATH, "w") as fh:
+            fh.write(json.dumps(boot_log))
+    except Exception as e:
+        print("BOOT LOG SAVE ERR", repr(e))
+
+
+def _boot_log_record(ticks_ms, cause):
+    global boot_log, _boot_start_ticks_ms, _boot_log_index, _boot_log_stamped
+    _boot_log_load()
+    code = _reset_cause_code(cause)
+    _boot_start_ticks_ms = ticks_ms
+    _boot_log_stamped = None
+    boot_log.append([code, None])
+    if len(boot_log) > BOOT_LOG_MAX:
+        boot_log = boot_log[-BOOT_LOG_MAX:]
+    _boot_log_index = len(boot_log) - 1
+    _boot_log_save()
+    print("BOOT", code)
+
+
+def _boot_log_stamp():
+    global boot_log, _boot_log_stamped
+    if _boot_log_stamped is not None:
+        return
+    if _boot_start_ticks_ms is None or _boot_log_index is None:
+        return
+    try:
+        now_ms = time.ticks_ms()
+        # Calcul en entiers : les floats MicroPython ESP32 sont en simple
+        # précision (arrondi de plusieurs secondes sur un timestamp epoch).
+        elapsed_ms = time.ticks_diff(now_ms, _boot_start_ticks_ms)
+        epoch_s = int(time.time()) - int(elapsed_ms) // 1000
+        if 0 <= _boot_log_index < len(boot_log):
+            boot_log[_boot_log_index][1] = epoch_s
+        _boot_log_stamped = epoch_s
+        _boot_log_save()
+    except Exception as e:
+        print("BOOT LOG TIME ERR", repr(e))
+
+
+def _utc_str_from_epoch(epoch_s):
+    if epoch_s is None:
+        return None
+    try:
+        t = time.gmtime(int(epoch_s))
+        return "%04d-%02d-%02d %02d:%02d:%02d" % (
+            t[0], t[1], t[2], t[3], t[4], t[5])
+    except Exception:
+        return None
+
+
+def _boot_log_json():
+    parts = []
+    for item in boot_log:
+        code = str(item[0]) if item and len(item) > 0 else "UNKNOWN"
+        ts = _utc_str_from_epoch(item[1]) if item and len(item) > 1 else None
+        parts.append('{"cause":%s,"time":%s}' % (
+            _json_str(code), "null" if ts is None else _json_str(ts)))
+    return "[" + ",".join(parts) + "]"
+
+
 def build_data_json(is_admin=False, full=False):
     now_ms = time.ticks_ms()
     err = "Aucune" if last_error is None else last_error
@@ -1536,6 +1656,7 @@ def build_data_json(is_admin=False, full=False):
         '"indoor_ok":%s,"outdoor_ok":%s,'
         '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"text_trend_c_per_h":%.4f,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
+        '"boot_log":%s,'
         '"web_watchdog_enabled":%d,"web_watchdog_hours":%.2f,'
         '"temp_stop_enabled":%d,"temp_stop_c":%.1f,'
         '"security_msg":%s,"safety_status":%s,'
@@ -1569,6 +1690,7 @@ def build_data_json(is_admin=False, full=False):
            float(last_text_slope_c_per_h),
            _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
+           _boot_log_json(),
            int(1 if web_watchdog_enabled else 0), float(web_watchdog_hours),
            int(1 if temp_stop_enabled else 0), float(temp_stop_c),
            _json_str(security_msg), _json_str(safety_status),
@@ -2871,9 +2993,13 @@ def main():
     # WiFi déjà initialisé par main.py via wifi_boot.py avant le chargement de
     # app.py : réutiliser l'interface évite « WiFi Out of Memory » sur ESP32.
     sta = None
+    boot_ticks_ms = None
+    boot_reset_cause = None
     try:
         import wifi_boot
         sta = wifi_boot.get_sta()
+        boot_ticks_ms = getattr(wifi_boot, "boot_ticks_ms", None)
+        boot_reset_cause = getattr(wifi_boot, "boot_reset_cause", None)
     except Exception as e:
         print("WIFI BOOT REUSE ERR", e)
         sta = None
@@ -2883,6 +3009,11 @@ def main():
     if not config_loaded:
         load_config()
     boot_ms = time.ticks_ms()
+    if boot_ticks_ms is None:
+        boot_ticks_ms = boot_ms
+    if boot_reset_cause is None:
+        boot_reset_cause = _read_reset_cause()
+    _boot_log_record(boot_ticks_ms, boot_reset_cause)
     web_last_seen_ms = boot_ms
     safety_status = "Aucune"
     reset_mpc_runtime()
@@ -3312,6 +3443,11 @@ def main():
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000)
                 else:
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        # Horodate le démarrage courant une fois l'horloge NTP stabilisée
+        # (l'écriture se fait une seule fois par démarrage).
+        if ntp_synced and _boot_log_stamped is None:
+            _boot_log_stamp()
 
         if wdt is not None:
             try:

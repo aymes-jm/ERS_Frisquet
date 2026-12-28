@@ -64,3 +64,5 @@ canvas{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;border
 .tab-btn:hover{background:#cbd5e1;}
 .tab-btn.active{background:#0f4c81;color:#fff;}
 .tab-btn.active:hover{background:#0b3a63;}
+.boot-log{margin:4px 0 0;padding-left:20px;font-size:14px;line-height:1.5;}
+.boot-log li{margin:2px 0;}

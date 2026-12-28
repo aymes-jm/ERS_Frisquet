@@ -184,6 +184,23 @@ function applyData(d){
   }
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
+  var bl=document.getElementById('boot_log');
+  if(bl){
+    var bootLabels={WDT:'Watchdog',PWRON:'Mise sous tension / brownout',HARD:'Reset matériel / logiciel / panique',SOFT:'Soft reset',DEEPSLEEP:'Réveil deepsleep',UNKNOWN:'Inconnue'};
+    var items=d.boot_log||[];
+    var bhtml='';
+    for(var bi=items.length-1;bi>=0;bi--){
+      var it=items[bi]||{};
+      var c=it.cause||'UNKNOWN';
+      var lab=bootLabels[c]||String(c);
+      var when=it.time?String(it.time):'en attente NTP';
+      lab=lab.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      when=when.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      bhtml+='<li>'+lab+' — '+when+'</li>';
+    }
+    if(!bhtml){bhtml='<li>Aucun démarrage enregistré</li>';}
+    bl.innerHTML=bhtml;
+  }
   if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
 }
 function fetchWithTimeout(url,opts,timeoutMs,bodyKind){

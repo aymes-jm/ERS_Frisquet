@@ -73,6 +73,8 @@ canvas{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;border
 .tab-btn:hover{background:#cbd5e1;}
 .tab-btn.active{background:#0f4c81;color:#fff;}
 .tab-btn.active:hover{background:#0b3a63;}
+.boot-log{margin:4px 0 0;padding-left:20px;font-size:14px;line-height:1.5;}
+.boot-log li{margin:2px 0;}
 
 </style>
 </head>
@@ -329,6 +331,8 @@ canvas{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;border
 <h2>État</h2>
 <p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
 <p class="line">Batterie : <span class="val">OK</span></p>
+<p class="line">Derniers démarrages (du plus récent au plus ancien) :</p>
+<ul class="boot-log" id="boot_log"><li>Aucun démarrage enregistré</li></ul>
 </div>
 
 <div class="card">
@@ -611,6 +615,23 @@ function applyData(d){
   }
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
+  var bl=document.getElementById('boot_log');
+  if(bl){
+    var bootLabels={WDT:'Watchdog',PWRON:'Mise sous tension / brownout',HARD:'Reset matériel / logiciel / panique',SOFT:'Soft reset',DEEPSLEEP:'Réveil deepsleep',UNKNOWN:'Inconnue'};
+    var items=d.boot_log||[];
+    var bhtml='';
+    for(var bi=items.length-1;bi>=0;bi--){
+      var it=items[bi]||{};
+      var c=it.cause||'UNKNOWN';
+      var lab=bootLabels[c]||String(c);
+      var when=it.time?String(it.time):'en attente NTP';
+      lab=lab.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      when=when.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      bhtml+='<li>'+lab+' — '+when+'</li>';
+    }
+    if(!bhtml){bhtml='<li>Aucun démarrage enregistré</li>';}
+    bl.innerHTML=bhtml;
+  }
   if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
 }
 function fetchWithTimeout(url,opts,timeoutMs,bodyKind){

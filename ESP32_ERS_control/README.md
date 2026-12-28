@@ -242,6 +242,19 @@ le pas de temps (10 min), la quantification (0,1 °C), la calibration
 actionneur et les tailles maximales des buffers (48 pas de prédiction, 24 pas
 de commande, 24 pas de retard) sont figés dans le code.
 
+## Démarrages et watchdog
+
+- `machine.reset_cause()` est lu au démarrage avant la connexion WiFi ; la
+  cause est enregistrée dans `/boots.json` (8 derniers démarrages : watchdog,
+  mise sous tension/brownout, reset matériel/logiciel/panique, soft reset,
+  deepsleep ou inconnue).
+- L'heure UTC du redémarrage est calculée rétroactivement à partir de
+  l'uptime dès que le NTP est synchronisé, puis persistée dans `/boots.json`.
+- L'historique est exposé dans `/data` (`boot_log`) et affiché dans la carte
+  **État** de la page web.
+- `machine.WDT` (15 s) réarme la boucle principale et redémarre l'ESP32 en cas
+  de blocage.
+
 ## Page web et API
 
 ### Accès et sécurité
