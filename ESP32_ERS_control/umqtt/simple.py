@@ -1,5 +1,6 @@
 import socket
 import struct
+import time
 
 
 class MQTTException(Exception):
@@ -53,12 +54,13 @@ class MQTTClient:
     def _recv_len(self):
         n = 0
         sh = 0
-        while 1:
+        for _ in range(4):
             b = self.sock.read(1)[0]
             n |= (b & 0x7F) << sh
             if not b & 0x80:
                 return n
             sh += 7
+        raise MQTTException("longueur MQTT invalide")
 
     def set_callback(self, f):
         self.cb = f
@@ -71,7 +73,7 @@ class MQTTClient:
         self.lw_qos = qos
         self.lw_retain = retain
 
-    def connect(self, clean_session=True, timeout=None):
+    def connect(self, clean_session=True, timeout=3):
         if self.sock:
             self.sock.close()
         self.sock = socket.socket()
@@ -169,7 +171,10 @@ class MQTTClient:
         self._send_str(topic)
         if ack_n > 3:
             self.sock.write(bytes((qos,)))
+        deadline = time.ticks_add(time.ticks_ms(), 5000)
         while 1:
+            if time.ticks_diff(time.ticks_ms(), deadline) >= 0:
+                raise OSError("timeout MQTT subscribe")
             op = self.wait_msg()
             if op == ack_op:
                 resp = self.sock.read(ack_n)
@@ -193,7 +198,7 @@ class MQTTClient:
         res = self.sock.read(1)
         # Toujours rétablir un mode bloquant borné (pas infini) après la
         # lecture non bloquante, sinon ping()/publish() peuvent lever EAGAIN.
-        self.sock.settimeout(2)
+        self.sock.settimeout(1)
         if res is None:
             return None
         if res == b"":

@@ -201,7 +201,15 @@ class ERSTransmitter:
         if durations is None:
             durations = frame_pulse_durations(frame, HALF_BIT_US)
         self._rmt.write_pulses(durations, True)
-        self._rmt.wait_done(timeout=-1)
+        # Une trame dure ~0,25 s : borner l'attente pour ne jamais bloquer
+        # indéfiniment la boucle principale si le périphérique RMT se bloque.
+        done = self._rmt.wait_done(timeout=1000)
+        if not done:
+            print("RMT TIMEOUT")
+            try:
+                self._rmt.active(False)
+            except Exception:
+                pass
 
     # --- Repli logiciel (si RMT indisponible) ---
     def _write_bit(self, bit):

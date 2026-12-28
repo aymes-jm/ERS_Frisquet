@@ -3304,6 +3304,17 @@ def main():
     if USE_CUSTOM_MDNS and station_ip is not None and station_ip != "0.0.0.0":
         mdns_sock = start_mdns(station_ip)
 
+    # Watchdog de la tâche principale : créé avant la synchro NTP pour
+    # couvrir aussi une éventuelle blocage DNS/NTP au démarrage.
+    wdt = None
+    try:
+        import machine as _machine
+        if hasattr(_machine, "WDT"):
+            wdt = _machine.WDT(0, WDT_TIMEOUT_MS)
+            print("WDT OK", WDT_TIMEOUT_MS)
+    except Exception as e:
+        print("WDT ERR", repr(e))
+
     if sta.isconnected() and sync_ntp():
         ntp_synced = True
         print("NTP OK", utc_now_str())
@@ -3316,17 +3327,6 @@ def main():
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
     next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
-
-    # Watchdog de la tâche principale : réinitialise l'ESP32 si la boucle
-    # principale ne se réarme pas dans le délai imparti.
-    wdt = None
-    try:
-        import machine as _machine
-        if hasattr(_machine, "WDT"):
-            wdt = _machine.WDT(0, WDT_TIMEOUT_MS)
-            print("WDT OK", WDT_TIMEOUT_MS)
-    except Exception as e:
-        print("WDT ERR", repr(e))
 
     while True:
         now_ms = time.ticks_ms()
