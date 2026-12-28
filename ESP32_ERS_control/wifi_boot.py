@@ -65,9 +65,19 @@ def _start_ap(sta, ap):
         print("WIFI AP ACT ERR", e)
     try:
         if WIFI_AP_PASSWORD:
-            ap.config(essid=WIFI_AP_SSID, password=WIFI_AP_PASSWORD)
+            auth = getattr(network, "AUTH_WPA_WPA2_PSK",
+                           getattr(network, "AUTH_WPA2_PSK", 4))
+            try:
+                ap.config(essid=WIFI_AP_SSID, password=WIFI_AP_PASSWORD,
+                          authmode=auth)
+            except Exception as e:
+                print("WIFI AP CFG ERR", e)
+                auth = getattr(network, "AUTH_WPA2_PSK", 3)
+                ap.config(essid=WIFI_AP_SSID, password=WIFI_AP_PASSWORD,
+                          authmode=auth)
         else:
-            ap.config(essid=WIFI_AP_SSID)
+            ap.config(essid=WIFI_AP_SSID,
+                      authmode=getattr(network, "AUTH_OPEN", 0))
     except Exception as e:
         print("WIFI AP CFG ERR", e)
         try:

@@ -316,7 +316,8 @@ mode sélectionné :
   (5 s max chacune) ; après 3 échecs, il bascule automatiquement en mode AP.
 - **AP** : nom du réseau AP (`ap_ssid`, 1–32 octets) et mot de passe AP
   (`ap_password`, vide ou 8–63 octets). En mode AP, le point d'accès est
-  démarré directement au boot (adresse par défaut `192.168.4.1`).
+  démarré directement au boot (adresse par défaut `192.168.4.1`) avec
+  chiffrement WPA/WPA2 lorsque le mot de passe est renseigné.
 
 La validation envoie `POST /wifi` (`application/x-www-form-urlencoded`, admin
 requis), mémorise tous les paramètres dans `/wifi.json` et redémarre
