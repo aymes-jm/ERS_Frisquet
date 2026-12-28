@@ -23,9 +23,6 @@
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
   var tbw=document.getElementById('tab_btn_wifi');
   if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
-  var wmSel=document.getElementById('wifi_mode');
-  if(wmSel){wmSel.addEventListener('change',function(){updateWifiModeUI();});}
-  updateWifiModeUI();
   var fw=document.getElementById('form-wifi');
   if(fw){
     fw.addEventListener('submit',function(e){

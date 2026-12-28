@@ -79,15 +79,6 @@ trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 trackForm('form-security','security','security');
 trackForm('form-wifi','wifi','wifi');
-function updateWifiModeUI(){
-  var m=document.getElementById('wifi_mode');
-  var sf=document.getElementById('wifi_sta_fields');
-  var af=document.getElementById('wifi_ap_fields');
-  if(!m){return;}
-  var isAp=(m.value==='ap');
-  if(sf){sf.hidden=isAp;}
-  if(af){af.hidden=!isAp;}
-}
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function applyData(d){
@@ -199,7 +190,7 @@ function applyData(d){
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
   if(!dirty.wifi){
-    if(d.wifi_mode!==undefined&&d.wifi_mode!==null){setSelect('wifi_mode',d.wifi_mode,'wifi');updateWifiModeUI();}
+    if(d.wifi_mode!==undefined&&d.wifi_mode!==null){setSelect('wifi_mode',d.wifi_mode,'wifi');}
     if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
     if(d.wifi_ap_ssid!==undefined&&d.wifi_ap_ssid!==null){setInput('wifi_ap_ssid',d.wifi_ap_ssid,'wifi');}
   }
@@ -360,9 +351,6 @@ function submitForm(kind,form){
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
   var tbw=document.getElementById('tab_btn_wifi');
   if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
-  var wmSel=document.getElementById('wifi_mode');
-  if(wmSel){wmSel.addEventListener('change',function(){updateWifiModeUI();});}
-  updateWifiModeUI();
   var fw=document.getElementById('form-wifi');
   if(fw){
     fw.addEventListener('submit',function(e){

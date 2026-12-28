@@ -107,7 +107,7 @@ function applyData(d){
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
   if(!dirty.wifi){
-    if(d.wifi_mode!==undefined&&d.wifi_mode!==null){setSelect('wifi_mode',d.wifi_mode,'wifi');updateWifiModeUI();}
+    if(d.wifi_mode!==undefined&&d.wifi_mode!==null){setSelect('wifi_mode',d.wifi_mode,'wifi');}
     if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
     if(d.wifi_ap_ssid!==undefined&&d.wifi_ap_ssid!==null){setInput('wifi_ap_ssid',d.wifi_ap_ssid,'wifi');}
   }

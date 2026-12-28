@@ -308,6 +308,9 @@ Routes d'authentification :
 
 L'onglet admin **Wifi** commence par le choix du mode **STA** ou **AP** :
 
+Les champs des deux configurations sont toujours affichés, quel que soit le
+mode sélectionné :
+
 - **STA** : réseau (`ssid`, 1–32 octets) et mot de passe (0–64 octets) du
   réseau existant. Au démarrage, le module fait 3 tentatives de connexion
   (5 s max chacune) ; après 3 échecs, il bascule automatiquement en mode AP.

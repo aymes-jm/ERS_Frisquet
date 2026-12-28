@@ -143,10 +143,12 @@
 <form id="form-wifi" method="post" action="/wifi" class="mode-form">
 <label>Mode : <select id="wifi_mode" name="mode"><option value="sta" selected>STA (connexion au réseau)</option><option value="ap">AP (point d'accès)</option></select></label>
 <div id="wifi_sta_fields">
+<h3>Réseau STA</h3>
 <label>Réseau STA (SSID) : <input id="wifi_ssid" name="ssid" type="text" maxlength="32" autocomplete="off" required></label>
 <label>Mot de passe STA : <input id="wifi_password" name="password" type="password" maxlength="64" autocomplete="new-password" placeholder="vide = conserver"></label>
 </div>
-<div id="wifi_ap_fields" hidden>
+<div id="wifi_ap_fields">
+<h3>Point d'accès AP</h3>
 <label>Nom réseau AP (SSID) : <input id="wifi_ap_ssid" name="ap_ssid" type="text" maxlength="32" autocomplete="off" required></label>
 <label>Mot de passe AP : <input id="wifi_ap_password" name="ap_password" type="password" maxlength="63" autocomplete="new-password" placeholder="vide = conserver (8..63 caractères)"></label>
 </div>
