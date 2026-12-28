@@ -252,7 +252,13 @@ Routes d'authentification :
   et de la loi de commande MPC. Les soumissions AJAX des formulaires de mode
   envoient l'en-tête `X-Requested-With: fetch` et reçoivent une réponse JSON
   courte (sans redirection ni rechargement de page) avec un délai maximal
-  côté navigateur pour ne jamais rester bloqué en `en cours`.
+  côté navigateur (corps de réponse compris) pour ne jamais rester bloqué en
+  `en cours`. Les fichiers `app.js` et `style.css` sont servis en
+  `Cache-Control: no-store` et référencés avec un numéro de version pour que
+  le navigateur charge immédiatement l'interface correspondant au firmware.
+  Côté ESP32, les envois HTTP non bloquants abandonnent au bout de 1,2 s sans
+  progression d'un client disparu afin qu'une requête abandonnée ne gèle pas
+  le serveur web mono-tâche.
 - `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active le mode Régulation
   (MPC consigne unique) et choisit le mode de commande ERS (ECO par défaut) —
   admin requis.

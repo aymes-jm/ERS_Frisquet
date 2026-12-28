@@ -163,10 +163,32 @@ function applyData(d){
   }
   if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
 }
+function fetchWithTimeout(url,opts,timeoutMs,bodyKind){
+  opts=opts||{};
+  var ctrl=null;var timer=null;
+  if(typeof AbortController!=='undefined'){
+    ctrl=new AbortController();
+    opts.signal=ctrl.signal;
+    timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},timeoutMs||6000);
+  }
+  function done(){if(timer){clearTimeout(timer);timer=null;}}
+  return fetch(url,opts).then(function(r){
+    if(bodyKind==='text'){
+      return r.text().then(function(t){return {resp:r,body:t};});
+    }
+    if(bodyKind==='json'){
+      return r.json().then(function(j){return {resp:r,body:j};});
+    }
+    return r;
+  }).then(function(v){done();return v;},function(e){done();throw e;});
+}
 function refreshData(){
-  var ctrl=null;var timer=null;var opts={cache:'no-store'};
-  if(typeof AbortController!=='undefined'){ctrl=new AbortController();opts.signal=ctrl.signal;timer=setTimeout(function(){ctrl.abort();},4000);}
-  fetch('/data',opts).then(function(r){return r.json();}).then(applyData).catch(function(){}).then(function(){if(timer){clearTimeout(timer);}setTimeout(refreshData,2000);});
+  fetchWithTimeout('/data',{cache:'no-store'},5000,'json').then(function(res){
+    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+    applyData(res.body);
+  }).catch(function(){}).then(function(){
+    setTimeout(refreshData,2000);
+  });
 }
 function formQuery(f){
   var parts=[];var els=f.elements;
@@ -176,26 +198,18 @@ function formQuery(f){
   }
   return parts.join('&');
 }
-function fetchWithTimeout(url,opts,timeoutMs){
-  opts=opts||{};
-  if(typeof AbortController==='undefined'){return fetch(url,opts);}
-  var ctrl=new AbortController();
-  var timer=setTimeout(function(){ctrl.abort();},timeoutMs||6000);
-  opts.signal=ctrl.signal;
-  return fetch(url,opts).then(function(r){clearTimeout(timer);return r;},function(e){clearTimeout(timer);throw e;});
-}
 function submitForm(kind,form){
   if(applyState[kind]==='en cours'){return;}
   var action=form.getAttribute('action')||'/';
   var q=formQuery(form);
   var url=action+(q?('?'+q):'');
   setApplyState(kind,'en cours');
-  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000).then(function(r){
-    if(!r.ok){throw new Error('HTTP '+r.status);}
-    return r.text();
-  }).then(function(){
-    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000);
-  }).then(function(r){return r.json();}).then(function(d){
+  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000,'text').then(function(res){
+    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000,'json');
+  }).then(function(res){
+    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+    var d=res.body;
     var ok;
     if(kind==='auto'){
       ok=(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
@@ -378,16 +392,15 @@ function drawCmdChart(){
 function drawChart(){drawTempChart();drawCmdChart();}
 function refreshHistory(){
   function nextPart(part,acc){
-    var ctrl=null;var timer=null;var opts={cache:'no-store'};
-    if(typeof AbortController!=='undefined'){ctrl=new AbortController();opts.signal=ctrl.signal;timer=setTimeout(function(){ctrl.abort();},4000);}
-    fetch('/history?p='+part,opts).then(function(r){return r.json();}).then(function(d){
-      if(timer){clearTimeout(timer);}
+    fetchWithTimeout('/history?p='+part,{cache:'no-store'},6000,'json').then(function(res){
+      if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+      var d=res.body;
       chartWindow=d.window||21600;
       var ss=d.samples||[];for(var i=0;i<ss.length;i++){acc.samples.push(ss[i]);}
       var parts=d.parts||1;
       if(part+1<parts){setTimeout(function(){nextPart(part+1,acc);},80);}
       else{chartData=acc;drawChart();setTimeout(refreshHistory,30000);}
-    }).catch(function(){if(timer){clearTimeout(timer);}setTimeout(refreshHistory,5000);});
+    }).catch(function(){setTimeout(refreshHistory,5000);});
   }
   nextPart(0,{samples:[]});
 }

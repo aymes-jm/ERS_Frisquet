@@ -75,6 +75,9 @@ SESSION_TTL_MS = 12 * 3600 * 1000
 MAX_SESSIONS = 4
 PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
+# Délai maximal sans progression lors d'un envoi HTTP non bloquant.
+# Un client disparu ne doit pas geler le serveur web plus d'une seconde.
+HTTP_SEND_STALL_MS = 1200
 
 # Découverte automatique par mDNS : http://frisquet-ers-control.local/
 MDNS_HOSTNAME = "frisquet-ers-control"
@@ -2181,8 +2184,7 @@ def send_http_redirect(conn, extra_headers=""):
         "%s"
         "Connection: close\r\n\r\n" % (len(body), extra_headers)
     )
-    conn.sendall(header.encode("utf-8"))
-    conn.sendall(body)
+    send_http_data(conn, header.encode("utf-8") + body, 512)
 
 
 def send_action_response(conn, ajax, extra_headers=""):
@@ -2202,26 +2204,31 @@ def send_http_json(conn, status, json_text, extra_headers=""):
         "%s"
         "Connection: close\r\n\r\n" % (status, len(body), extra_headers)
     )
-    conn.sendall(header.encode("utf-8"))
-    conn.sendall(body)
+    send_http_data(conn, header.encode("utf-8") + body, 512)
 
 
 def _send_http_bytes(conn, data, chunk_size=512):
     n = len(data)
     pos = 0
-    deadline = time.ticks_add(time.ticks_ms(), 5000)
+    stall_ms = HTTP_SEND_STALL_MS
+    deadline = time.ticks_add(time.ticks_ms(), stall_ms)
     while pos < n:
         try:
             sent = conn.send(data[pos:pos + chunk_size])
-        except OSError:
+        except OSError as e:
+            # Seul EAGAIN (11) est transitoire ; une connexion fermée ou
+            # cassée doit abandonner immédiatement pour ne pas geler le serveur.
+            err = e.args[0] if e.args else 0
+            if err != 11:
+                raise
             sent = 0
         if sent and sent > 0:
             pos += sent
-            deadline = time.ticks_add(time.ticks_ms(), 5000)
+            deadline = time.ticks_add(time.ticks_ms(), stall_ms)
         else:
             if time.ticks_diff(time.ticks_ms(), deadline) > 0:
                 raise OSError(110)  # ETIMEDOUT
-            time.sleep_ms(10)
+            time.sleep_ms(5)
 
 
 def send_http_data(conn, data, chunk_size=256):
@@ -2244,7 +2251,9 @@ def send_http_file(conn, header_bytes, path, chunk_size=512):
 
 
 def _read_http_request(conn):
-    conn.settimeout(0.5)
+    # Délai court : les connexions de préconnexion du navigateur (sans
+    # requête) ne doivent pas bloquer le serveur mono-tâche.
+    conn.settimeout(0.2)
     try:
         data = conn.recv(1024)
     except Exception:
@@ -2402,11 +2411,12 @@ def handle_http(srv):
             if route == "/style.css":
                 path = "/static/style.css.gz" if use_gzip else "/static/style.css"
                 content_type = "text/css; charset=utf-8"
-                cache_control = "max-age=300"
+                # Pas de cache long : l'interface doit suivre le firmware.
+                cache_control = "no-store"
             elif route == "/app.js":
                 path = "/static/app.js.gz" if use_gzip else "/static/app.js"
                 content_type = "application/javascript; charset=utf-8"
-                cache_control = "max-age=300"
+                cache_control = "no-store"
             else:
                 path = "/static/index.html.gz" if use_gzip else "/static/index.html"
                 content_type = "text/html; charset=utf-8"
@@ -2473,7 +2483,7 @@ def start_web_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", HTTP_PORT))
-    srv.listen(2)
+    srv.listen(4)
     srv.setblocking(False)
     return srv
 
