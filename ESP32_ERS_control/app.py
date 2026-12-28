@@ -871,7 +871,7 @@ def _estim_item_json(st, est):
     if est is None:
         return '{"n":%d,"ready":false}' % n
     return ('{"n":%d,"ready":true,"tau":%.4f,"tau_sigma":%.4f,'
-            '"gain":%.4f,"gain_sigma":%.4f}') % (
+            '"gain":%.6f,"gain_sigma":%.6f}') % (
         n, est[0], est[1], est[2], est[3])
 
 

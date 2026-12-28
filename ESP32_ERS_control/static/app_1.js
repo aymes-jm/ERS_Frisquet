@@ -63,13 +63,13 @@ function applyData(d){
   var est=d.estim||{};var eh=est.heat||{};var et=est.text||{};
   if(eh.ready){
     setText('est_tau_h',Number(eh.tau).toFixed(2)+' ± '+Number(eh.tau_sigma).toFixed(2)+' h');
-    setText('est_kh',Number(eh.gain).toFixed(2)+' ± '+Number(eh.gain_sigma).toFixed(2));
+    setText('est_kh',Number(eh.gain).toFixed(6)+' ± '+Number(eh.gain_sigma).toFixed(6));
   }else{
     setText('est_tau_h','--');setText('est_kh','--');
   }
   if(et.ready){
     setText('est_tau_o',Number(et.tau).toFixed(2)+' ± '+Number(et.tau_sigma).toFixed(2)+' h');
-    setText('est_ko',Number(et.gain).toFixed(2)+' ± '+Number(et.gain_sigma).toFixed(2));
+    setText('est_ko',Number(et.gain).toFixed(6)+' ± '+Number(et.gain_sigma).toFixed(6));
   }else{
     setText('est_tau_o','--');setText('est_ko','--');
   }
