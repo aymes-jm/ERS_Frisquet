@@ -46,6 +46,27 @@ Le mode courant est persisté dans `/config.json` (clé `control_mode`) :
 | **Régulation** | `auto` | Régulation MPC avec une consigne unique de température intérieure. |
 | **Jour/Nuit** | `day_night` | Régulation MPC avec consigne jour et consigne nuit ; les changements s'effectuent sur une plage de transition centrée sur l'heure de changement, par pas à pente constante. |
 
+### Sécurité automatique (onglet Sécurité)
+
+L'onglet **Sécurité** de la page (admin requis) règle deux protections qui
+forcent le passage en **mode Arrêt** (commande HORS GEL 0 % en deux groupes
+ERS, puis plus aucune commande) :
+
+| Paramètre | Clé `/config.json` | Défaut | Bornes / comportement |
+|---|---|---|---|
+| Veille web active | `web_watchdog_enabled` | 1 (activé) | 0 pour désactiver |
+| Durée sans connexion web (h) | `web_watchdog_hours` | 24,0 h | 1–720 h ; toute requête HTTP reçue de la page (chargement, `/data`, `/history`, action) réarme le compteur |
+| Seuil température actif | `temp_stop_enabled` | 1 (activé) | 0 pour désactiver |
+| Seuil température intérieure (°C) | `temp_stop_c` | 20,0 °C | 5–40 °C ; arrêt si une mesure intérieure valide (non périmée) est strictement supérieure au seuil |
+
+Le déclenchement est enregistré immédiatement dans `/config.json` (mode
+`stop`) et le motif est exposé dans `/data` (`safety_status`) ainsi que dans
+les messages de statut. Les réglages se font avec le formulaire
+`/security?...` (réponse JSON `{"ok":true|false}` en AJAX) et sont exposés dans
+`/data` (`web_watchdog_enabled`, `web_watchdog_hours`, `temp_stop_enabled`,
+`temp_stop_c`, `security_msg`, `safety_status`). Le délai de veille est
+compté depuis le démarrage si aucune requête web n'a encore été reçue.
+
 ### Mode Jour/Nuit
 
 Paramètres persistés dans `/config.json` et modifiables via `/day_night` ou
@@ -262,7 +283,7 @@ Routes d'authentification :
   (jusqu'à 5 connexions persistantes `keep-alive`, envoi fragmenté par pas de
   256 octets avec lissage) : une requête lente ou abandonnée ne bloque jamais
   les autres ; une connexion sans progression est fermée après 5 s et une
-  connexion inactive après 10 s. Le JavaScript sérialise les requêtes `/data`
+  connexion inactive après 120 s. Le JavaScript sérialise les requêtes `/data`
   (une seule en cours), ignore les réponses périmées lancées avant une
   commande et n'envoie qu'une requête de confirmation après celle-ci. Le
   rafraîchissement périodique de `/data` est porté à 5 s pour limiter la
@@ -286,11 +307,15 @@ Routes d'authentification :
   paramètres Jour/Nuit (`dn_*`), les paramètres thermiques par mode
   (`tau_heating_h_eco`, etc.) et ceux du cyclage du circulateur
   (`hyst_enabled`, `hyst_delta_c`, etc.) — admin requis.
+- `/security?web_watchdog_enabled=1|0&web_watchdog_hours=1..720&temp_stop_enabled=1|0&temp_stop_c=5..40`
+  : règle la veille web et le seuil de température intérieure provoquant
+  l'arrêt automatique — admin requis.
 - Les boutons d'application des modes (Régulation, Jour/Nuit, Arrêt, Manuel)
   et « Appliquer la configuration MPC » affichent à leur droite l'état de la
   demande : `standby`, `en cours` ou `appliqué` (retour automatique à
   `standby` après 5 s ; retour à `standby` en cas d'erreur ou de délai
-  réseau dépassé).
+  réseau dépassé). Les réglages de sécurité se trouvent dans l'onglet
+  **Sécurité** de la carte des paramètres administrateur.
 - `/data` : état JSON temps réel (capteurs, `control_mode`, statut MPC,
   commande active, `Tchauffage` estimé, indicateur `is_admin`, estimations
   `estim.heat` / `estim.text` avec incertitudes, et pour les nouveaux modes :

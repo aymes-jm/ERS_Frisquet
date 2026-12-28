@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <noscript><meta http-equiv="refresh" content="5"></noscript>
 <title>Frisquet-ERS-control</title>
-<link rel="stylesheet" href="/style.css?v=5">
+<link rel="stylesheet" href="/style.css?v=6">
 </head>
 <body>
 <div class="wrap">
@@ -47,6 +47,11 @@
 </form>
 <p class="sub" id="password_msg"></p>
 </div>
+</div>
+
+<div class="admin-only tabs" id="admin_tabs" role="tablist" aria-label="Paramètres administrateur" hidden>
+<button type="button" class="tab-btn active" id="tab_btn_modes" role="tab" aria-selected="true">Modes</button>
+<button type="button" class="tab-btn" id="tab_btn_security" role="tab" aria-selected="false">Sécurité</button>
 </div>
 
 <div class="card admin-only" id="mode_card" hidden>
@@ -112,6 +117,23 @@
 </form>
 </div>
 <p class="sub" id="auto_msg"></p>
+</div>
+
+<div class="card admin-only" id="security_card" hidden>
+<h2>Sécurité</h2>
+<p class="sub">Mesures de sécurité automatiques : le passage en mode Arrêt envoie une commande HORS GEL 0 % (deux groupes ERS) puis plus aucune commande.</p>
+<form id="form-security" method="get" action="/security" class="mode-form">
+<label>Veille web active : <select id="sec_web_enabled" name="web_watchdog_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Arrêt si aucune connexion web depuis (h) : <input id="sec_web_hours" name="web_watchdog_hours" type="number" min="1" max="720" step="1" value="24"></label>
+<label>Seuil température actif : <select id="sec_temp_enabled" name="temp_stop_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Arrêt si température intérieure &gt; (°C) : <input id="sec_temp_c" name="temp_stop_c" type="number" min="5" max="40" step="0.1" value="20.0"></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Appliquer la sécurité</button>
+<span id="security_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub" id="security_msg"></p>
+<p class="line">Dernier arrêt de sécurité : <span id="safety_status" class="val">Aucune</span></p>
 </div>
 
 <div class="card">
@@ -292,7 +314,9 @@
 <ul class="explain">
 <li><b>Tint / Text</b> : températures intérieure et extérieure mesurées par MQTT, quantifiées à 0,1 °C et échantillonnées toutes les 30 s.</li>
 <li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage (°C)</b> : température d'eau équivalente (u + 41) / 1,9 avec plancher Tint, ou Tint à 0 % (le bandeau du haut affiche la valeur théorique (u + 41) / 1,9 sans plancher).</li>
-<li><b>Sécurité</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
+<li><b>Sécurité capteurs</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
+<li><b>Veille web</b> : si aucune requête n'est reçue de la page web pendant la durée réglée (24 h par défaut, 1 à 720 h), le mode Arrêt est activé automatiquement. Les rafraîchissements `/data` réarment le compteur ; la veille peut être désactivée.</li>
+<li><b>Seuil de température intérieure</b> : si la mesure valide de Tint dépasse strictement le seuil réglé (20,0 °C par défaut, 5 à 40 °C), le mode Arrêt est activé automatiquement. Le seuil peut être désactivé.</li>
 </ul>
 <h3 class="explain-title">Modèle comportemental et de commande</h3>
 <div class="explain">
@@ -331,6 +355,6 @@ w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</
 </div>
 </div>
 </div>
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=6"></script>
 </body>
 </html>

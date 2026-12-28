@@ -1,8 +1,9 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
-var dirty={auto:false,manual:false,cfg:false,dn:false};
-var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby'};
-var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null};
+var dirty={auto:false,manual:false,cfg:false,dn:false,security:false};
+var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby'};
+var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null};
 var isAdmin=null;
+var adminTab='modes';
 var opModeTouched=false;
 var OP_MODES=['stop','manual','auto','day_night'];
 var MODE_LABELS={stop:'ARRÊT',manual:'MANUEL',auto:'RÉGULATION (MPC)',day_night:'JOUR/NUIT (MPC)'};
@@ -23,12 +24,24 @@ function selectOpMode(mode){
   }
   showModePanel(mode);
 }
+function showAdminTab(name){
+  adminTab=name;
+  var mc=document.getElementById('mode_card');
+  var sc=document.getElementById('security_card');
+  if(mc){mc.hidden=!isAdmin||name!=='modes';}
+  if(sc){sc.hidden=!isAdmin||name!=='security';}
+  var tb1=document.getElementById('tab_btn_modes');
+  var tb2=document.getElementById('tab_btn_security');
+  if(tb1){tb1.className='tab-btn'+(name==='modes'?' active':'');tb1.setAttribute('aria-selected',name==='modes'?'true':'false');}
+  if(tb2){tb2.className='tab-btn'+(name==='security'?' active':'');tb2.setAttribute('aria-selected',name==='security'?'true':'false');}
+}
 function updateAuthUI(){
   var admin=!!isAdmin;
   var els=document.querySelectorAll('.admin-only');
   for(var i=0;i<els.length;i++){els[i].hidden=!admin;}
   var lv=document.getElementById('login_view');if(lv){lv.hidden=admin;}
   var av=document.getElementById('admin_view');if(av){av.hidden=!admin;}
+  showAdminTab(adminTab);
 }
 function setApplyState(kind,state){
   applyState[kind]=state;
@@ -60,6 +73,7 @@ trackForm('form-auto','auto','auto');
 trackForm('form-day_night','dn','dn');
 trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
+trackForm('form-security','security','security');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function applyData(d){
@@ -161,6 +175,14 @@ function applyData(d){
     for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
     if(d.mpc_params.hyst_enabled!==undefined){setSelect('cfg_hyst_enabled',d.mpc_params.hyst_enabled,'cfg');}
   }
+  if(!dirty.security){
+    if(d.web_watchdog_enabled!==undefined){setSelect('sec_web_enabled',d.web_watchdog_enabled?'1':'0','security');}
+    if(d.web_watchdog_hours!==undefined){setInput('sec_web_hours',Number(d.web_watchdog_hours).toFixed(1),'security');}
+    if(d.temp_stop_enabled!==undefined){setSelect('sec_temp_enabled',d.temp_stop_enabled?'1':'0','security');}
+    if(d.temp_stop_c!==undefined){setInput('sec_temp_c',Number(d.temp_stop_c).toFixed(1),'security');}
+  }
+  setText('security_msg',d.security_msg||'');
+  setText('safety_status',d.safety_status||'Aucune');
   if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
 }
 function fetchWithTimeout(url,opts,timeoutMs,bodyKind){
@@ -222,6 +244,7 @@ function submitForm(kind,form){
       else if(kind==='dn'){dirty.dn=false;}
       else if(kind==='manual'){dirty.manual=false;}
       else if(kind==='config'){dirty.cfg=false;}
+      else if(kind==='security'){dirty.security=false;}
       // Toute requête /data lancée avant la commande est périmée.
       dataEpoch++;
       // Confirmation immédiate : l'état "appliqué" reste visible même si
@@ -248,6 +271,8 @@ function submitForm(kind,form){
       ok=r.actionOk&&(d.control_mode==='manual'&&(!d.status||d.status.indexOf('Erreur')!==0));
     }else if(kind==='stop'){
       ok=r.actionOk&&(d.control_mode==='stop');
+    }else if(kind==='security'){
+      ok=r.actionOk&&(d.security_msg==='Paramètres de sécurité appliqués');
     }else{
       ok=r.actionOk&&(d.config_msg==='Configuration MPC appliquée');
     }
@@ -274,6 +299,12 @@ function submitForm(kind,form){
   if(fm){fm.addEventListener('submit',function(e){e.preventDefault();submitForm('manual',fm);});}
   var fc=document.getElementById('form-config');
   if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
+  var fs=document.getElementById('form-security');
+  if(fs){fs.addEventListener('submit',function(e){e.preventDefault();submitForm('security',fs);});}
+  var tbm=document.getElementById('tab_btn_modes');
+  if(tbm){tbm.addEventListener('click',function(){showAdminTab('modes');});}
+  var tbs=document.getElementById('tab_btn_security');
+  if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
   var fl=document.getElementById('form-login');
   if(fl){
     fl.addEventListener('submit',function(e){

@@ -79,10 +79,10 @@ DEFAULT_WEB_PASSWORD = "pwd"
 # doit geler les autres ni la boucle principale).
 HTTP_MAX_CLIENTS = 5
 HTTP_READ_TIMEOUT_MS = 600
-HTTP_IDLE_TIMEOUT_MS = 10000
+HTTP_IDLE_TIMEOUT_MS = 120000
 HTTP_WRITE_STALL_MS = 5000
 HTTP_CHUNK = 256
-HTTP_TX_INTERVAL_MS = 15
+HTTP_TX_INTERVAL_MS = 30
 HTTP_MAX_HEAD = 8192
 HTTP_MAX_BODY = 4096
 
@@ -174,6 +174,14 @@ config_msg = ""
 auto_msg = ""
 failsafe_active = False
 boot_ms = None
+# --- Paramètres de sécurité ---
+web_watchdog_enabled = 1     # 1=actif, 0=inactif
+web_watchdog_hours = 24.0    # durée sans connexion web avant arrêt (h)
+temp_stop_enabled = 1        # 1=actif, 0=inactif
+temp_stop_c = 20.0           # seuil de température intérieure (°C)
+web_last_seen_ms = None      # dernière requête web reçue
+security_msg = ""
+safety_status = "Aucune"
 
 # Paramètres MPC réglables (bornes), les tailles max de buffers, le pas de
 # temps, la quantification capteur et la calibration actionneur sont figés.
@@ -1146,6 +1154,10 @@ def save_config():
         "dn_night_start": _fmt_hm(dn_night_start_min),
         "dn_transition_h": float(dn_transition_h),
         "dn_steps": int(dn_steps),
+        "web_watchdog_enabled": int(1 if web_watchdog_enabled else 0),
+        "web_watchdog_hours": float(web_watchdog_hours),
+        "temp_stop_enabled": int(1 if temp_stop_enabled else 0),
+        "temp_stop_c": float(temp_stop_c),
         "mpc": _mpc_values_from_current(),
         "mpc_modes": modes_cfg,
     }
@@ -1165,6 +1177,8 @@ def load_config():
     global config_loaded, web_password
     global hyst_enabled, hyst_delta_c, hyst_min_on_min
     global hyst_min_off_min, hyst_min_cmd_pct, text_trend_window_h
+    global web_watchdog_enabled, web_watchdog_hours
+    global temp_stop_enabled, temp_stop_c
     cfg = {}
     try:
         with open(CONFIG_PATH, "r") as fh:
@@ -1238,6 +1252,25 @@ def load_config():
     hyst_min_off_min = new_hyst["hyst_min_off_min"]
     hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
     text_trend_window_h = new_hyst["text_trend_window_h"]
+
+    try:
+        web_watchdog_enabled = 1 if int(cfg.get("web_watchdog_enabled", 1)) else 0
+    except Exception:
+        web_watchdog_enabled = 1
+    try:
+        web_watchdog_hours = _clamp(
+            float(cfg.get("web_watchdog_hours", 24.0)), 1.0, 720.0)
+    except Exception:
+        web_watchdog_hours = 24.0
+    try:
+        temp_stop_enabled = 1 if int(cfg.get("temp_stop_enabled", 1)) else 0
+    except Exception:
+        temp_stop_enabled = 1
+    try:
+        temp_stop_c = _clamp(
+            float(cfg.get("temp_stop_c", 20.0)), 5.0, 40.0)
+    except Exception:
+        temp_stop_c = 20.0
 
     dn = _dn_defaults()
     try:
@@ -1502,6 +1535,9 @@ def build_data_json(is_admin=False):
         '"indoor_ok":%s,"outdoor_ok":%s,'
         '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"text_trend_c_per_h":%.4f,"next_cmd":%s,'
         '"config_msg":%s,"auto_msg":%s,'
+        '"web_watchdog_enabled":%d,"web_watchdog_hours":%.2f,'
+        '"temp_stop_enabled":%d,"temp_stop_c":%.1f,'
+        '"security_msg":%s,"safety_status":%s,'
         '"mpc_params":%s,'
         '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s,'
         '"estim":%s}'
@@ -1532,6 +1568,9 @@ def build_data_json(is_admin=False):
            float(last_text_slope_c_per_h),
            _json_str(_next_cmd_text(now_ms)),
            _json_str(config_msg), _json_str(auto_msg),
+           int(1 if web_watchdog_enabled else 0), float(web_watchdog_hours),
+           int(1 if temp_stop_enabled else 0), float(temp_stop_c),
+           _json_str(security_msg), _json_str(safety_status),
            mpc_params_s,
            last_sent_setpoint, last_sent_mode, admin_s, _estim_json())
     )
@@ -1966,6 +2005,47 @@ def apply_mpc_config(query):
     return True
 
 
+def apply_security_config(query):
+    global web_watchdog_enabled, web_watchdog_hours
+    global temp_stop_enabled, temp_stop_c, security_msg
+    params = parse_query(query)
+    changed = False
+    if "web_watchdog_enabled" in params:
+        v = parse_int(params.get("web_watchdog_enabled"))
+        if v not in (0, 1):
+            security_msg = "Erreur sécurité : activation veille web invalide (0/1)"
+            return False
+        web_watchdog_enabled = int(v)
+        changed = True
+    if "web_watchdog_hours" in params:
+        v = parse_float(params.get("web_watchdog_hours"))
+        if v is None or v < 1.0 or v > 720.0:
+            security_msg = "Erreur sécurité : durée sans connexion web invalide (1..720 h)"
+            return False
+        web_watchdog_hours = float(v)
+        changed = True
+    if "temp_stop_enabled" in params:
+        v = parse_int(params.get("temp_stop_enabled"))
+        if v not in (0, 1):
+            security_msg = "Erreur sécurité : activation seuil température invalide (0/1)"
+            return False
+        temp_stop_enabled = int(v)
+        changed = True
+    if "temp_stop_c" in params:
+        v = parse_float(params.get("temp_stop_c"))
+        if v is None or v < 5.0 or v > 40.0:
+            security_msg = "Erreur sécurité : seuil température invalide (5..40 °C)"
+            return False
+        temp_stop_c = float(v)
+        changed = True
+    if not changed:
+        security_msg = "Erreur sécurité : paramètres manquants"
+        return False
+    save_config()
+    security_msg = "Paramètres de sécurité appliqués"
+    return True
+
+
 def apply_auto_config(query):
     global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct
     global next_periodic_ms, next_auto_ms, last_manual_mode
@@ -2261,6 +2341,8 @@ def _http_static_plan(route, headers, keep_alive):
 
 
 def _http_dispatch(method, path, headers, body_text, keep_alive):
+    global web_last_seen_ms
+    web_last_seen_ms = time.ticks_ms()
     if "?" in path:
         route, query = path.split("?", 1)
     else:
@@ -2310,7 +2392,7 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
         return _http_json_response(
             "200 OK", '{"ok":true}', "", keep_alive)
 
-    if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config"):
+    if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config", "/security"):
         if not is_admin:
             return _http_json_response(
                 "403 Forbidden",
@@ -2331,6 +2413,9 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
         return _http_action_response(ajax, True, keep_alive)
     if route == "/config":
         ok = apply_mpc_config(query)
+        return _http_action_response(ajax, ok, keep_alive)
+    if route == "/security":
+        ok = apply_security_config(query)
         return _http_action_response(ajax, ok, keep_alive)
 
     if route == "/favicon.ico":
@@ -2767,6 +2852,7 @@ def main():
     global mpc_status, last_auto_pct, last_auto_model, failsafe_active
     global boot_ms, circulator_on, circulator_last_switch_ms
     global last_text_slope_c_per_h
+    global auto_msg, web_last_seen_ms, safety_status
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -2787,6 +2873,8 @@ def main():
     if not config_loaded:
         load_config()
     boot_ms = time.ticks_ms()
+    web_last_seen_ms = boot_ms
+    safety_status = "Aucune"
     reset_mpc_runtime()
     _reset_circulator_state()
 
@@ -2883,6 +2971,32 @@ def main():
             mqtt_event_pending = False
             led.value(LED_ON)
             led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
+
+        # --- Sécurités automatiques ---
+        if control_mode != "stop":
+            now_safe = time.ticks_ms()
+            if web_last_seen_ms is None:
+                web_last_seen_ms = now_safe
+            if (web_watchdog_enabled and
+                    time.ticks_diff(now_safe, web_last_seen_ms) >=
+                    int(float(web_watchdog_hours) * 3600000.0)):
+                enter_stop_mode()
+                safety_status = (
+                    "Arrêt sécurité : aucune connexion web depuis %.1f h" %
+                    float(web_watchdog_hours))
+                auto_msg = safety_status
+                mpc_status = safety_status
+                print("SAFETY STOP WEB")
+            elif (temp_stop_enabled and last_temp is not None and
+                    indoor_sensor_ok(now_safe) and
+                    float(last_temp) > float(temp_stop_c)):
+                enter_stop_mode()
+                safety_status = (
+                    "Arrêt sécurité : température intérieure %.1f °C > seuil %.1f °C" %
+                    (float(last_temp), float(temp_stop_c)))
+                auto_msg = safety_status
+                mpc_status = safety_status
+                print("SAFETY STOP TEMP %.1f" % float(last_temp))
 
         # --- Régulation automatique (Régulation / Jour-Nuit) / manuelle ---
         now_ctrl = time.ticks_ms()
