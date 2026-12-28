@@ -1,7 +1,7 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
-var dirty={auto:false,manual:false,cfg:false};
-var applyState={auto:'standby',config:'standby',password:'standby'};
-var applyTimers={auto:null,config:null,password:null};
+var dirty={auto:false,manual:false,cfg:false,dn:false};
+var applyState={auto:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby'};
+var applyTimers={auto:null,config:null,password:null,dn:null,stop:null};
 var isAdmin=null;
 function updateAuthUI(){
   var admin=!!isAdmin;
@@ -37,6 +37,7 @@ function trackForm(id,dirtyKey,stateKey){
   f.addEventListener('change',changed);
 }
 trackForm('form-auto','auto','auto');
+trackForm('form-day_night','dn','dn');
 trackForm('form-manual','manual',null);
 trackForm('form-config','cfg','config');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
@@ -53,7 +54,12 @@ function applyData(d){
   var errEl=document.getElementById('err');
   if(errEl){errEl.className=(d.err==='Aucune')?'ok':'err';}
   setText('cmd_status',d.status);setText('elapsed',d.elapsed);
-  setText('control_mode',d.control_mode==='auto'?'AUTO (MPC)':'MANUEL');
+  var cmLabel=String(d.control_mode||'--');
+  if(d.control_mode==='auto'){cmLabel='RÉGULATION (MPC)';}
+  else if(d.control_mode==='day_night'){cmLabel='JOUR/NUIT (MPC)';}
+  else if(d.control_mode==='manual'){cmLabel='MANUEL';}
+  else if(d.control_mode==='stop'){cmLabel='ARRÊT';}
+  setText('control_mode',cmLabel);
   setText('mpc_model',d.mpc_model);
   setText('indoor_state',d.indoor_ok?'OK':'absent');
   setText('outdoor_state',d.outdoor_ok?'OK':'absent (repli Tint seul)');
@@ -66,11 +72,21 @@ function applyData(d){
     if(!isNaN(tintVal)){tintText=tintVal.toFixed(1)+' °C';}
   }
   setText('summary_tint',tintText);
-  var spText='manuel';
-  if(d.control_mode==='auto'&&d.auto_setpoint!==null&&d.auto_setpoint!==undefined){
-    spText=Number(d.auto_setpoint).toFixed(1)+' °C';
+  var spText='--';
+  if((d.control_mode==='auto'||d.control_mode==='day_night')&&d.effective_setpoint!==null&&d.effective_setpoint!==undefined){
+    spText=Number(d.effective_setpoint).toFixed(1)+' °C';
+  }else if(d.control_mode==='manual'){
+    spText='manuel';
+  }else if(d.control_mode==='stop'){
+    spText='arrêt';
   }
   setText('summary_setpoint',spText);
+  setText('dn_phase',d.dn_phase||'--');
+  setText('dn_current',(d.dn_current_setpoint!==null&&d.dn_current_setpoint!==undefined)?Number(d.dn_current_setpoint).toFixed(1):'--');
+  setText('dn_day_lbl',(d.dn_day_setpoint!==null&&d.dn_day_setpoint!==undefined)?Number(d.dn_day_setpoint).toFixed(1):'--');
+  setText('dn_night_lbl',(d.dn_night_setpoint!==null&&d.dn_night_setpoint!==undefined)?Number(d.dn_night_setpoint).toFixed(1):'--');
+  setText('dn_day_start_lbl',d.dn_day_start||'--');
+  setText('dn_night_start_lbl',d.dn_night_start||'--');
   var cmdText='--';
   if(d.active_cmd!==null&&d.active_cmd!==undefined){
     cmdText=String(d.active_cmd)+' %';
@@ -110,6 +126,16 @@ function applyData(d){
   setText('config_msg',d.config_msg||'');
   if(!dirty.auto){setInput('auto_setpoint',Number(d.auto_setpoint).toFixed(1),'auto');setInput('max_cmd',d.max_cmd,'auto');}
   if(d.auto_mode!==undefined){setSelect('auto_mode',d.auto_mode,'auto');}
+  if(!dirty.dn){
+    setInput('dn_day_setpoint',Number(d.dn_day_setpoint).toFixed(1),'dn');
+    setInput('dn_night_setpoint',Number(d.dn_night_setpoint).toFixed(1),'dn');
+    setInput('dn_day_start',d.dn_day_start,'dn');
+    setInput('dn_night_start',d.dn_night_start,'dn');
+    setInput('dn_transition_h',d.dn_transition_h,'dn');
+    setInput('dn_steps',d.dn_steps,'dn');
+    setInput('dn_max_cmd',d.max_cmd,'dn');
+  }
+  if(d.auto_mode!==undefined){setSelect('dn_auto_mode',d.auto_mode,'dn');}
   setSelect('mode',d.last_sent_mode,'manual');
   setInput('consigne',d.last_sent_setpoint,'manual');
   if(d.mpc_params){
@@ -145,6 +171,11 @@ function submitForm(kind,form){
     if(kind==='auto'){
       ok=(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
       dirty.auto=false;
+    }else if(kind==='dn'){
+      ok=(d.control_mode==='day_night'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
+      dirty.dn=false;
+    }else if(kind==='stop'){
+      ok=(d.control_mode==='stop');
     }else{
       ok=(d.config_msg==='Configuration MPC appliquée');
       dirty.cfg=false;
@@ -158,6 +189,10 @@ function submitForm(kind,form){
 (function(){
   var fa=document.getElementById('form-auto');
   if(fa){fa.addEventListener('submit',function(e){e.preventDefault();submitForm('auto',fa);});}
+  var fdn=document.getElementById('form-day_night');
+  if(fdn){fdn.addEventListener('submit',function(e){e.preventDefault();submitForm('dn',fdn);});}
+  var fstop=document.getElementById('form-stop');
+  if(fstop){fstop.addEventListener('submit',function(e){e.preventDefault();submitForm('stop',fstop);});}
   var fc=document.getElementById('form-config');
   if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
   var fl=document.getElementById('form-login');

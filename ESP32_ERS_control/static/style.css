@@ -33,6 +33,7 @@ form.grid{display:block;margin:8px 0 12px;}
 label{font-size:14px;}
 select,input{font-size:15px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#0f172a;margin-left:4px;}
 input[type=number]{width:80px;}
+input[type=time]{width:100px;}
 form.grid input[type=number]{width:80px;}
 button{background:#0f4c81;color:#fff;border:0;border-radius:7px;padding:8px 16px;font-size:15px;cursor:pointer;}
 button:hover{background:#0b3a63;}

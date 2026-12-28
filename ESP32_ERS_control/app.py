@@ -103,6 +103,7 @@ AUTO_REPEAT_PERIOD_MS = CONTROL_PERIOD_MS
 MODE_NAMES = {0: "ECO", 3: "CONFORT", 4: "HORS GEL"}
 MODE_KEYS = {0: "eco", 3: "confort", 4: "hors_gel"}
 AUTO_MODES = (0, 3, 4)
+OPERATING_MODES = ("stop", "manual", "auto", "day_night")
 
 # --- État global du capteur / page web ---
 valid_count = 0          # compteur 16 bits : 0..65535
@@ -130,8 +131,17 @@ wind_dir_deg = None
 wind_speed_unit = "m/s"
 
 # --- Configuration persistée (pilotage / régulation) ---
-control_mode = "auto"    # "auto" (régulation MPC) ou "manual"
+# control_mode : "stop" (arrêt), "manual" (manuel), "auto" (régulation MPC
+# consigne unique) ou "day_night" (régulation MPC jour/nuit).
+control_mode = "auto"
 auto_mode = 0            # mode de commande auto : 0=ECO, 3=CONFORT, 4=HORS GEL
+# Mode Jour/Nuit : consignes, heures UTC de changement, transition centrée
+dn_day_setpoint_c = 20.0
+dn_night_setpoint_c = 17.0
+dn_day_start_min = 7 * 60    # passage nuit -> jour (07:00 UTC)
+dn_night_start_min = 22 * 60  # passage jour -> nuit (22:00 UTC)
+dn_transition_h = 3.0
+dn_steps = 4
 web_password = DEFAULT_WEB_PASSWORD
 sessions = {}
 session_seq = 0
@@ -952,6 +962,151 @@ def _reset_circulator_state():
     circulator_last_switch_ms = None
 
 
+def _fmt_hm(minutes):
+    minutes = int(minutes) % 1440
+    return "%02d:%02d" % (minutes // 60, minutes % 60)
+
+
+def _parse_hm(value):
+    if value is None:
+        return None
+    try:
+        s = str(value).strip()
+    except Exception:
+        return None
+    if ":" not in s:
+        return None
+    parts = s.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        h = int(parts[0])
+        m = int(parts[1])
+    except Exception:
+        return None
+    if h < 0 or h > 23 or m < 0 or m > 59:
+        return None
+    return h * 60 + m
+
+
+def _dn_defaults():
+    return {
+        "day_setpoint": 20.0,
+        "night_setpoint": 17.0,
+        "day_start_min": 7 * 60,
+        "night_start_min": 22 * 60,
+        "transition_h": 3.0,
+        "steps": 4,
+    }
+
+
+def _dn_snapshot():
+    return {
+        "day_setpoint": float(dn_day_setpoint_c),
+        "night_setpoint": float(dn_night_setpoint_c),
+        "day_start_min": int(dn_day_start_min),
+        "night_start_min": int(dn_night_start_min),
+        "transition_h": float(dn_transition_h),
+        "steps": int(dn_steps),
+    }
+
+
+def _set_dn_config(dn):
+    global dn_day_setpoint_c, dn_night_setpoint_c
+    global dn_day_start_min, dn_night_start_min, dn_transition_h, dn_steps
+    dn_day_setpoint_c = float(dn["day_setpoint"])
+    dn_night_setpoint_c = float(dn["night_setpoint"])
+    dn_day_start_min = int(dn["day_start_min"])
+    dn_night_start_min = int(dn["night_start_min"])
+    dn_transition_h = float(dn["transition_h"])
+    dn_steps = int(dn["steps"])
+
+
+def _dn_max_transition_h(day_min, night_min):
+    if day_min == night_min:
+        return 0.0
+    gap = (night_min - day_min) % 1440
+    if gap == 0:
+        return 0.0
+    return min(gap, 1440 - gap) / 60.0
+
+
+def _dn_schedule_valid(day_min, night_min, transition_h):
+    if day_min == night_min:
+        return False
+    gap = (night_min - day_min) % 1440
+    if gap == 0:
+        return False
+    return transition_h <= min(gap, 1440 - gap) / 60.0 + 1e-9
+
+
+def day_night_setpoint_for(now_sec):
+    """Consigne Jour/Nuit à un instant donné (secondes depuis minuit UTC).
+
+    La transition de durée D est centrée sur l'heure de changement ; elle
+    comporte N pas de durée D/N, à pente constante (escalier régulier).
+    Retourne (consigne_°C, phase).
+    """
+    try:
+        now_sec = int(now_sec) % 86400
+    except Exception:
+        now_sec = 0
+    day_s = int(dn_day_start_min) * 60
+    night_s = int(dn_night_start_min) * 60
+    dur_s = float(dn_transition_h) * 3600.0
+    half = dur_s / 2.0
+    n_steps = int(dn_steps)
+    if n_steps < 1:
+        n_steps = 1
+    day_sp = float(dn_day_setpoint_c)
+    night_sp = float(dn_night_setpoint_c)
+
+    d_day = (now_sec - day_s) % 86400
+    if d_day >= 43200:
+        d_day -= 86400
+    d_night = (now_sec - night_s) % 86400
+    if d_night >= 43200:
+        d_night -= 86400
+    in_day = dur_s > 0 and (-half <= d_day < half)
+    in_night = dur_s > 0 and (-half <= d_night < half)
+    if in_day and in_night:
+        if abs(d_day) <= abs(d_night):
+            in_night = False
+        else:
+            in_day = False
+    if in_day:
+        progress = (d_day + half) / dur_s
+        idx = int(progress * n_steps)
+        if idx < 0:
+            idx = 0
+        if idx >= n_steps:
+            idx = n_steps - 1
+        sp = night_sp + (day_sp - night_sp) * idx / float(n_steps)
+        return sp, "transition nuit\u2192jour"
+    if in_night:
+        progress = (d_night + half) / dur_s
+        idx = int(progress * n_steps)
+        if idx < 0:
+            idx = 0
+        if idx >= n_steps:
+            idx = n_steps - 1
+        sp = day_sp + (night_sp - day_sp) * idx / float(n_steps)
+        return sp, "transition jour\u2192nuit"
+    if day_s < night_s:
+        is_day = day_s <= now_sec < night_s
+    else:
+        is_day = now_sec >= day_s or now_sec < night_s
+    if is_day:
+        return day_sp, "jour"
+    return night_sp, "nuit"
+
+
+def current_day_night():
+    tm = time.gmtime()
+    sec = int(tm[3]) * 3600 + int(tm[4]) * 60 + int(tm[5])
+    return day_night_setpoint_for(sec)
+
+
 def save_config():
     modes_cfg = {}
     for m in AUTO_MODES:
@@ -975,6 +1130,12 @@ def save_config():
         "manual_mode": int(manual_mode),
         "manual_setpoint": int(manual_setpoint),
         "has_manual_command": bool(has_manual_command),
+        "dn_day_setpoint": float(dn_day_setpoint_c),
+        "dn_night_setpoint": float(dn_night_setpoint_c),
+        "dn_day_start": _fmt_hm(dn_day_start_min),
+        "dn_night_start": _fmt_hm(dn_night_start_min),
+        "dn_transition_h": float(dn_transition_h),
+        "dn_steps": int(dn_steps),
         "mpc": _mpc_values_from_current(),
         "mpc_modes": modes_cfg,
     }
@@ -1003,7 +1164,13 @@ def load_config():
     except Exception:
         cfg = {}
 
-    control_mode = "manual" if cfg.get("control_mode") == "manual" else "auto"
+    raw_control_mode = cfg.get("control_mode")
+    if raw_control_mode in OPERATING_MODES:
+        control_mode = raw_control_mode
+    elif raw_control_mode == "manual":
+        control_mode = "manual"
+    else:
+        control_mode = "auto"
     try:
         raw_pw = cfg.get("web_password")
     except Exception:
@@ -1061,6 +1228,38 @@ def load_config():
     hyst_min_off_min = new_hyst["hyst_min_off_min"]
     hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
     text_trend_window_h = new_hyst["text_trend_window_h"]
+
+    dn = _dn_defaults()
+    try:
+        dn["day_setpoint"] = _clamp(
+            float(cfg.get("dn_day_setpoint", dn["day_setpoint"])), 5.0, 30.0)
+    except Exception:
+        pass
+    try:
+        dn["night_setpoint"] = _clamp(
+            float(cfg.get("dn_night_setpoint", dn["night_setpoint"])), 5.0, 30.0)
+    except Exception:
+        pass
+    day_hm = _parse_hm(cfg.get("dn_day_start"))
+    if day_hm is not None:
+        dn["day_start_min"] = day_hm
+    night_hm = _parse_hm(cfg.get("dn_night_start"))
+    if night_hm is not None:
+        dn["night_start_min"] = night_hm
+    try:
+        dn["transition_h"] = _clamp(
+            float(cfg.get("dn_transition_h", dn["transition_h"])), 0.5, 12.0)
+    except Exception:
+        pass
+    try:
+        dn["steps"] = int(_clamp(
+            int(cfg.get("dn_steps", dn["steps"])), 1, 24))
+    except Exception:
+        pass
+    if not _dn_schedule_valid(dn["day_start_min"], dn["night_start_min"],
+                              dn["transition_h"]):
+        dn = _dn_defaults()
+    _set_dn_config(dn)
 
     vals = _mpc_defaults()
     raw_mpc = cfg.get("mpc")
@@ -1166,10 +1365,12 @@ def _elapsed_text():
 
 
 def _next_cmd_text(now_ms):
-    if control_mode == "auto":
+    if control_mode in ("auto", "day_night"):
         target = next_periodic_ms
-    else:
+    elif control_mode == "manual":
         target = next_auto_ms
+    else:
+        target = None
     if target is None:
         return "--"
     rem_ms = time.ticks_diff(target, now_ms)
@@ -1226,6 +1427,12 @@ def _mpc_params_json():
             parts.append('"%s":%d' % (name, int(val)))
         else:
             parts.append('"%s":%s' % (name, str(float(val))))
+    parts.append('"dn_day_setpoint":%s' % str(float(dn_day_setpoint_c)))
+    parts.append('"dn_night_setpoint":%s' % str(float(dn_night_setpoint_c)))
+    parts.append('"dn_day_start":%s' % _json_str(_fmt_hm(dn_day_start_min)))
+    parts.append('"dn_night_start":%s' % _json_str(_fmt_hm(dn_night_start_min)))
+    parts.append('"dn_transition_h":%s' % str(float(dn_transition_h)))
+    parts.append('"dn_steps":%d' % int(dn_steps))
     return "{" + ",".join(parts) + "}"
 
 
@@ -1261,6 +1468,13 @@ def build_data_json(is_admin=False):
     else:
         circulator_s = "false"
     mpc_params_s = _mpc_params_json()
+    dn_sp, dn_phase = current_day_night()
+    if control_mode == "auto":
+        eff_sp_s = "%.2f" % float(auto_setpoint_c)
+    elif control_mode == "day_night":
+        eff_sp_s = "%.2f" % dn_sp
+    else:
+        eff_sp_s = "null"
     return (
         '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
         '"int_temp":%s,"int_hum":%s,"int_press":%s,'
@@ -1270,6 +1484,10 @@ def build_data_json(is_admin=False):
         '"err":%s,"status":%s,"elapsed":%s,'
         '"control_mode":%s,"auto_mode":%d,"auto_setpoint":%.2f,"max_cmd":%d,'
         '"manual_mode":%d,"manual_setpoint":%d,'
+        '"dn_day_setpoint":%.2f,"dn_night_setpoint":%.2f,'
+        '"dn_day_start":%s,"dn_night_start":%s,'
+        '"dn_transition_h":%.2f,"dn_steps":%d,'
+        '"dn_current_setpoint":%.2f,"dn_phase":%s,"effective_setpoint":%s,'
         '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
         '"indoor_ok":%s,"outdoor_ok":%s,'
         '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"text_trend_c_per_h":%.4f,"next_cmd":%s,'
@@ -1293,6 +1511,11 @@ def build_data_json(is_admin=False):
            _json_str(control_mode), int(auto_mode),
            float(auto_setpoint_c), int(max_cmd_pct),
            int(manual_mode), int(manual_setpoint),
+           float(dn_day_setpoint_c), float(dn_night_setpoint_c),
+           _json_str(_fmt_hm(dn_day_start_min)),
+           _json_str(_fmt_hm(dn_night_start_min)),
+           float(dn_transition_h), int(dn_steps),
+           dn_sp, _json_str(dn_phase), eff_sp_s,
            _json_str(mpc_status), _json_str(_model_text(model)),
            mpc_last_s, indoor_s, outdoor_s,
            active_cmd_s, active_tw_s, active_tw_theory_s, circulator_s,
@@ -1537,6 +1760,65 @@ def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
         SESSION_COOKIE_NAME, token, max_age_seconds)
 
 
+def _parse_dn_params(params, base):
+    """Retourne (nouveau_dict, changed) ou (None, message_erreur)."""
+    new_dn = dict(base)
+    changed = False
+    raw = params.get("dn_day_setpoint")
+    if raw is not None:
+        value = parse_float(raw)
+        if value is None or value < 5.0 or value > 30.0:
+            return None, "Erreur config : dn_day_setpoint invalide (5..30 °C)"
+        new_dn["day_setpoint"] = float(value)
+        changed = True
+    raw = params.get("dn_night_setpoint")
+    if raw is not None:
+        value = parse_float(raw)
+        if value is None or value < 5.0 or value > 30.0:
+            return None, "Erreur config : dn_night_setpoint invalide (5..30 °C)"
+        new_dn["night_setpoint"] = float(value)
+        changed = True
+    raw = params.get("dn_day_start")
+    if raw is not None:
+        value = _parse_hm(raw)
+        if value is None:
+            return None, "Erreur config : dn_day_start invalide (HH:MM)"
+        new_dn["day_start_min"] = int(value)
+        changed = True
+    raw = params.get("dn_night_start")
+    if raw is not None:
+        value = _parse_hm(raw)
+        if value is None:
+            return None, "Erreur config : dn_night_start invalide (HH:MM)"
+        new_dn["night_start_min"] = int(value)
+        changed = True
+    raw = params.get("dn_transition_h")
+    if raw is not None:
+        value = parse_float(raw)
+        if value is None or value < 0.5 or value > 12.0:
+            return None, "Erreur config : dn_transition_h hors bornes (0.5..12 h)"
+        new_dn["transition_h"] = float(value)
+        changed = True
+    raw = params.get("dn_steps")
+    if raw is not None:
+        value = parse_int(raw)
+        if value is None or value < 1 or value > 24:
+            return None, "Erreur config : dn_steps hors bornes (1..24)"
+        new_dn["steps"] = int(value)
+        changed = True
+    if changed and not _dn_schedule_valid(
+            new_dn["day_start_min"], new_dn["night_start_min"],
+            new_dn["transition_h"]):
+        if new_dn["day_start_min"] == new_dn["night_start_min"]:
+            return None, "Erreur config : heures de passage jour et nuit identiques"
+        max_h = _dn_max_transition_h(
+            new_dn["day_start_min"], new_dn["night_start_min"])
+        return None, (
+            "Erreur config : duree de transition trop longue (max %.1f h "
+            "pour ces heures)" % max_h)
+    return new_dn, changed
+
+
 def apply_mpc_config(query):
     global mpc, mpc_mode_params, config_msg, next_periodic_ms
     global hyst_enabled, hyst_delta_c, hyst_min_on_min
@@ -1637,6 +1919,14 @@ def apply_mpc_config(query):
             new_hyst[name] = float(value)
         changed = True
 
+    parsed_dn = _parse_dn_params(params, _dn_snapshot())
+    if parsed_dn[0] is None:
+        config_msg = parsed_dn[1]
+        return False
+    new_dn = parsed_dn[0]
+    if parsed_dn[1]:
+        changed = True
+
     if not changed:
         config_msg = "Erreur config : aucun paramètre fourni"
         return False
@@ -1656,11 +1946,12 @@ def apply_mpc_config(query):
     hyst_min_off_min = new_hyst["hyst_min_off_min"]
     hyst_min_cmd_pct = new_hyst["hyst_min_cmd_pct"]
     text_trend_window_h = new_hyst["text_trend_window_h"]
+    _set_dn_config(new_dn)
     _reset_circulator_state()
     reset_mpc_runtime()
     config_msg = "Configuration MPC appliquée"
     save_config()
-    if control_mode == "auto" and not failsafe_active:
+    if control_mode in ("auto", "day_night") and not failsafe_active:
         next_periodic_ms = time.ticks_ms()
     return True
 
@@ -1669,6 +1960,7 @@ def apply_auto_config(query):
     global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct
     global next_periodic_ms, next_auto_ms, last_manual_mode
     global failsafe_active, auto_msg, pending_group1, pending_group2, mpc
+    global has_manual_command
     params = parse_query(query)
     changed = False
     mode_changed = False
@@ -1726,6 +2018,7 @@ def apply_auto_config(query):
     control_mode = "auto"
     next_auto_ms = None
     last_manual_mode = None
+    has_manual_command = False
     failsafe_active = False
     pending_group1 = None
     pending_group2 = None
@@ -1734,6 +2027,102 @@ def apply_auto_config(query):
     reset_mpc_runtime()
     auto_msg = "Régulation activée : mode %s, consigne %.1f °C, commande max %d %%" % (
         MODE_NAMES[auto_mode], auto_setpoint_c, max_cmd_pct)
+    save_config()
+    return True
+
+
+def apply_day_night_config(query):
+    global control_mode, auto_mode, max_cmd_pct
+    global next_periodic_ms, next_auto_ms, last_manual_mode
+    global failsafe_active, auto_msg, pending_group1, pending_group2, mpc
+    global has_manual_command, mpc_status
+    params = parse_query(query)
+    parsed = _parse_dn_params(params, _dn_snapshot())
+    if parsed[0] is None:
+        auto_msg = parsed[1]
+        return False
+    new_dn = parsed[0]
+    new_mode = auto_mode
+    mode_changed = False
+    raw_mode = params.get("mode")
+    if raw_mode is None:
+        raw_mode = params.get("auto_mode")
+    if raw_mode is not None:
+        value = parse_int(raw_mode)
+        if value not in AUTO_MODES:
+            auto_msg = "Erreur : mode de commande invalide (0, 3 ou 4)"
+            return False
+        if value != new_mode:
+            new_mode = int(value)
+            mode_changed = True
+    new_max = max_cmd_pct
+    raw_max = params.get("max_cmd")
+    if raw_max is None:
+        raw_max = params.get("max")
+    if raw_max is not None:
+        value = parse_int(raw_max)
+        if value is None or value < 0 or value > 100:
+            auto_msg = "Erreur : commande max invalide (0..100 %)"
+            return False
+        new_max = int(value)
+    new_mpc = mpc
+    if mode_changed and mpc is not None:
+        try:
+            new_mpc = _build_mpc(
+                _mpc_values_from_current(), mpc_mode_params[new_mode])
+        except Exception as e:
+            auto_msg = "Erreur : reconstruction MPC : %s" % e
+            return False
+    _set_dn_config(new_dn)
+    auto_mode = new_mode
+    max_cmd_pct = new_max
+    if mode_changed and new_mpc is not None:
+        mpc = new_mpc
+    control_mode = "day_night"
+    next_auto_ms = None
+    last_manual_mode = None
+    has_manual_command = False
+    failsafe_active = False
+    pending_group1 = None
+    pending_group2 = None
+    next_periodic_ms = time.ticks_ms()
+    _reset_circulator_state()
+    reset_mpc_runtime()
+    mpc_status = "Jour/Nuit : en attente"
+    auto_msg = (
+        "Mode Jour/Nuit activé : jour %.1f °C (passage nuit\u2192jour %s), "
+        "nuit %.1f °C (passage jour\u2192nuit %s), transition %.1f h en %d pas"
+    ) % (
+        dn_day_setpoint_c, _fmt_hm(dn_day_start_min),
+        dn_night_setpoint_c, _fmt_hm(dn_night_start_min),
+        dn_transition_h, int(dn_steps))
+    save_config()
+    return True
+
+
+def enter_stop_mode():
+    global control_mode, next_periodic_ms, next_auto_ms, last_manual_mode
+    global failsafe_active, pending_group1, pending_group2, auto_msg
+    global has_manual_command, cmd_status, mpc_status
+    was_stop = (control_mode == "stop")
+    control_mode = "stop"
+    next_periodic_ms = None
+    next_auto_ms = None
+    last_manual_mode = None
+    failsafe_active = False
+    has_manual_command = False
+    pending_group1 = None
+    pending_group2 = None
+    _reset_circulator_state()
+    if not was_stop:
+        pending_group1 = (4, 0, "stop")
+        cmd_status = "HORS GEL 0% (arrêt) : commande reçue"
+        mpc_status = "Mode Arrêt : HORS GEL 0 % puis plus aucune commande"
+        auto_msg = (
+            "Mode Arrêt activé : HORS GEL 0 % envoyé puis plus aucune commande")
+    else:
+        mpc_status = "Mode Arrêt : aucun envoi de commande"
+        auto_msg = "Mode Arrêt déjà actif : aucun envoi de commande"
     save_config()
     return True
 
@@ -1969,7 +2358,7 @@ def handle_http(srv):
             send_http_json(conn, "200 OK", '{"ok":true}')
             return
 
-        if route in ("/cmd", "/manual", "/auto", "/config"):
+        if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config"):
             if not is_admin:
                 send_http_json(conn, "403 Forbidden",
                                '{"ok":false,"error":"Administrateur requis"}')
@@ -1981,6 +2370,14 @@ def handle_http(srv):
             return
         if route == "/auto":
             apply_auto_config(query)
+            send_http_redirect(conn)
+            return
+        if route == "/day_night":
+            apply_day_night_config(query)
+            send_http_redirect(conn)
+            return
+        if route == "/stop":
+            enter_stop_mode()
             send_http_redirect(conn)
             return
         if route == "/config":
@@ -2268,10 +2665,10 @@ def main():
     next_periodic_ms = None
     next_auto_ms = None
     failsafe_active = False
-    if control_mode == "auto":
+    if control_mode in ("auto", "day_night"):
         mpc_status = "en attente"
         next_periodic_ms = time.ticks_ms()
-    else:
+    elif control_mode == "manual":
         if has_manual_command:
             last_manual_mode = manual_mode
             last_manual_setpoint = manual_setpoint
@@ -2279,6 +2676,12 @@ def main():
             cmd_status = "%s %d%% : reprise manuelle" % (
                 MODE_NAMES[manual_mode], manual_setpoint)
         mpc_status = "Régulation désactivée (manuel)"
+    else:
+        # Mode Arrêt : une seule commande HORS GEL 0 % au démarrage, puis
+        # plus aucun envoi.
+        pending_group1 = (4, 0, "stop")
+        cmd_status = "HORS GEL 0% (arrêt) : commande reçue"
+        mpc_status = "Mode Arrêt : HORS GEL 0 % puis plus aucune commande"
 
     srv = start_web_server()
     station_ip = sta.ifconfig()[0] if sta.isconnected() else None
@@ -2353,9 +2756,9 @@ def main():
             led.value(LED_ON)
             led_off_ms = time.ticks_add(time.ticks_ms(), LED_ON_MS)
 
-        # --- Régulation automatique / manuelle ---
+        # --- Régulation automatique (Régulation / Jour-Nuit) / manuelle ---
         now_ctrl = time.ticks_ms()
-        if control_mode == "auto":
+        if control_mode in ("auto", "day_night"):
             ok_in = indoor_sensor_ok(now_ctrl)
             lost_in = indoor_sensor_lost(now_ctrl)
             if not ok_in and lost_in and not failsafe_active:
@@ -2394,12 +2797,16 @@ def main():
                     u_prev = active_cmd_pct
                     if u_prev is None:
                         u_prev = last_sent_setpoint
-                    target_sp = float(auto_setpoint_c)
+                    if control_mode == "day_night":
+                        base_sp, _dn_phase = current_day_night()
+                    else:
+                        base_sp = float(auto_setpoint_c)
+                    target_sp = float(base_sp)
                     command_forced_zero = False
                     if hyst_enabled:
                         delta = float(hyst_delta_c)
-                        upper = float(auto_setpoint_c) + delta
-                        lower = float(auto_setpoint_c) - delta
+                        upper = float(base_sp) + delta
+                        lower = float(base_sp) - delta
                         if circulator_on is None:
                             if float(last_temp) <= lower:
                                 circulator_on = True
@@ -2502,7 +2909,7 @@ def main():
                             pending_group1 = (4, 0, "failsafe")
                             failsafe_active = True
                     next_periodic_ms = time.ticks_add(now_ctrl, CONTROL_PERIOD_MS)
-        else:
+        elif control_mode == "manual":
             # Mode manuel : auto-répétition de la dernière commande manuelle
             if (last_manual_mode is not None and pending_group1 is None and
                     pending_group2 is None and next_auto_ms is not None and
@@ -2511,6 +2918,8 @@ def main():
                 next_auto_ms = time.ticks_add(next_auto_ms, AUTO_REPEAT_PERIOD_MS)
                 if time.ticks_diff(now_ctrl, next_auto_ms) >= 0:
                     next_auto_ms = time.ticks_add(now_ctrl, AUTO_REPEAT_PERIOD_MS)
+        # Mode Arrêt : aucun nouvel envoi de commande (seule la commande
+        # HORS GEL 0 % émise au passage dans le mode est terminée).
 
         # Commande ERS : groupe 1 puis groupe 2 30 s plus tard, sans bloquer
         # le serveur web pendant l'attente.
@@ -2521,7 +2930,8 @@ def main():
             last_sent_mode = mode
             active_cmd_pct = setpoint
             active_cmd_mode = mode
-            if (source in ("mpc", "failsafe") and control_mode == "auto" and
+            if (source in ("mpc", "failsafe") and
+                    control_mode in ("auto", "day_night") and
                     last_temp is not None):
                 try:
                     mpc.record_water_command(setpoint, last_temp)
@@ -2547,6 +2957,10 @@ def main():
                     MODE_NAMES[mode], setpoint)
                 print("ERS AUTO GROUP1 mode=%d setpoint=%d battery=%d" % (
                     mode, setpoint, ERS_BATTERY))
+            elif source == "stop":
+                cmd_status = "HORS GEL 0% (arrêt) : groupe 1/2 envoyé"
+                print("ERS STOP GROUP1 mode=4 setpoint=0 battery=%d" % (
+                    ERS_BATTERY))
             else:
                 cmd_status = "Auto HORS GEL 0% : groupe 1/2 envoyé"
                 print("ERS FAILSAFE GROUP1 mode=4 setpoint=0 battery=%d" % (
@@ -2584,6 +2998,10 @@ def main():
                         MODE_NAMES[mode], setpoint)
                     print("ERS AUTO GROUP2 mode=%d setpoint=%d battery=%d" % (
                         mode, setpoint, ERS_BATTERY))
+                elif source == "stop":
+                    cmd_status = "HORS GEL 0% (arrêt) : envoyé (2 groupes)"
+                    print("ERS STOP GROUP2 mode=4 setpoint=0 battery=%d" % (
+                        ERS_BATTERY))
                 else:
                     cmd_status = "Auto HORS GEL 0% : envoyé (2 groupes)"
                     print("ERS FAILSAFE GROUP2 mode=4 setpoint=0 battery=%d" % (

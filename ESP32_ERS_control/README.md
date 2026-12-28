@@ -7,7 +7,7 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 ## Fichiers
 
 - `app.py` — orchestrateur : WiFi, MQTT, NTP, mDNS, serveur web, historique
-  6 h, régulation automatique et commande manuelle, envoi ERS.
+  6 h, modes de fonctionnement (Arrêt, Manuel, Régulation, Jour/Nuit), envoi ERS.
 - `control.py` — contrôleur MPC autonome (MicroPython) : modèle thermique,
   optimisation bornée par descente par coordonnées, fenêtre de prédiction
   commandable `t+d … t+d+Np-1`, mode complet et repli sur `Tint` seul.
@@ -34,6 +34,46 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 | LED | GPIO22 active LOW, allumée 200 ms à chaque mesure valide |
 | Émetteur ERS | GPIO5 |
 | mDNS / page | `http://frisquet-ers-control.local/` — titre `Frisquet-ERS-control` |
+
+## Modes de fonctionnement
+
+Le mode courant est persisté dans `/config.json` (clé `control_mode`) :
+
+| Mode | `control_mode` | Comportement |
+|---|---|---|
+| **Arrêt** | `stop` | Au passage dans ce mode (ou au démarrage si le mode était déjà Arrêt), une commande logique **HORS GEL (4) à 0 %** est émise en deux groupes ERS, puis **plus aucune commande** n'est envoyée : ni auto-répétition, ni commande périodique, ni failsafe. |
+| **Manuel** | `manual` | Commande ERS immédiate (mode ECO/CONFORT/HORS GEL + consigne 0–100 %), MPC désactivé, auto-répétition toutes les 10 min. |
+| **Régulation** | `auto` | Régulation MPC avec une consigne unique de température intérieure. |
+| **Jour/Nuit** | `day_night` | Régulation MPC avec consigne jour et consigne nuit ; les changements s'effectuent sur une plage de transition centrée sur l'heure de changement, par pas à pente constante. |
+
+### Mode Jour/Nuit
+
+Paramètres persistés dans `/config.json` et modifiables via `/day_night` ou
+`/config` :
+
+| Paramètre | Défaut | Bornes / rôle |
+|---|---:|---|
+| `dn_day_setpoint` | 20,0 °C | 5–30 °C : consigne de jour |
+| `dn_night_setpoint` | 17,0 °C | 5–30 °C : consigne de nuit |
+| `dn_day_start` | `07:00` | Passage nuit → jour, format `HH:MM` **UTC** |
+| `dn_night_start` | `22:00` | Passage jour → nuit, format `HH:MM` **UTC** |
+| `dn_transition_h` | 3,0 h | 0,5–12 h : durée totale de la transition |
+| `dn_steps` | 4 | 1–24 : nombre de paliers dans la transition |
+
+Chaque transition de durée `D` est centrée sur l'heure de changement : elle
+commence à `heure - D/2` et se termine à `heure + D/2`. Elle comporte
+`dn_steps` paliers égaux de durée `D / dn_steps`, la consigne évoluant par pas
+égaux à pente constante entre la consigne nuit et la consigne jour (ou
+inversement). Hors transition, la consigne est celle du jour ou de la nuit
+selon l'heure. Les deux plages centrées ne doivent pas se chevaucher : la
+durée de transition doit être inférieure ou égale à l'écart minimal entre les
+deux heures de passage (une configuration invalide est refusée avec un
+message d'erreur ; une configuration persistée invalide retombe sur les
+défauts). Les heures étant en UTC, tenir compte du décalage saisonnier pour
+l'heure locale. Le mode Jour/Nuit utilise le même MPC, la même commande
+maximale, le même mode de commande ERS, le même cyclage du circulateur et le
+même failsafe que le mode Régulation, avec la consigne courante calculée à
+chaque cycle.
 
 ## Régulation automatique (MPC)
 
@@ -126,18 +166,22 @@ du premier ordre) puis sauvegardées périodiquement dans `/estim.json`.
   périodique (toutes les 10 min) de **HORS GEL (4), consigne 0 %**.
   Au retour de `Tint`, le MPC reprend immédiatement.
 
-### Débrayage manuel et redémarrage
+### Débrayage manuel, Arrêt et redémarrage
 
-- Le formulaire manuel (`/cmd`) envoie le mode choisi (`0` ECO, `3` CONFORT,
-  `4` HORS GEL) et la consigne 0–100 %, désactive le MPC et active
-  l'auto-répétition de cette commande toutes les 10 min.
-- Le formulaire automatique (`/auto`) réactive explicitement la régulation MPC
-  après un passage manuel (consigne °C + commande max %).
+- Le formulaire manuel (`/cmd` ou `/manual`) envoie le mode choisi (`0` ECO,
+  `3` CONFORT, `4` HORS GEL) et la consigne 0–100 %, désactive le MPC et
+  active l'auto-répétition de cette commande toutes les 10 min.
+- Les formulaires `/auto` (Régulation) et `/day_night` (Jour/Nuit) réactivent
+  explicitement la régulation MPC après un passage manuel ou un Arrêt.
+- La commande Arrêt (`/stop`) annule toute commande en attente et émet une
+  commande logique HORS GEL (4) à 0 % (deux groupes), puis le firmware
+  n'émet plus rien tant que le mode Arrêt reste actif.
 - La configuration est persistée dans `/config.json` (mode, consignes,
-  paramètres MPC). Au redémarrage : en mode automatique la régulation reprend
-  dès que `Tint` est disponible (ou HORS GEL 0 % si le capteur reste absent) ;
-  en mode manuel la dernière commande manuelle est réémise puis répétée toutes
-  les 10 min.
+  paramètres Jour/Nuit, paramètres MPC). Au redémarrage : en mode Régulation ou
+  Jour/Nuit la régulation reprend dès que `Tint` est disponible (ou HORS GEL
+  0 % si le capteur reste absent) ; en mode manuel la dernière commande
+  manuelle est réémise puis répétée toutes les 10 min ; en mode Arrêt une
+  unique commande HORS GEL 0 % est émise puis plus aucune commande.
 
 ## Paramètres MPC réglables
 
@@ -186,9 +230,9 @@ Le mot de passe initial est `pwd`. En mode admin, un champ sécurisé et son
 bouton permettent de le modifier (persisté dans `/config.json`, clé
 `web_password`) ; un bouton « Repasser en mode Standard » ferme la session
 admin. Les routes
-`/auto`, `/cmd`, `/manual`, `/config` et `/password` exigent une session
-administrateur (cookie de session `HttpOnly`, valable 12 h, sessions en RAM
-perdues au redémarrage). Le mot de passe n'est jamais renvoyé dans `/data`.
+`/auto`, `/day_night`, `/stop`, `/cmd`, `/manual`, `/config` et `/password`
+exigent une session administrateur (cookie de session `HttpOnly`, valable
+12 h, sessions en RAM perdues au redémarrage). Le mot de passe n'est jamais renvoyé dans `/data`.
 
 Routes d'authentification :
 - `POST /login` avec `password=...` : crée une session admin ;
@@ -197,24 +241,37 @@ Routes d'authentification :
   passe et invalide les autres sessions.
 
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
-  `static/index.html` ; bandeau en haut avec consigne courante (°C ou
-  `manuel`) et commande courante (% + Tchauffage), état capteurs/MPC,
-  formulaires auto, manuel et configuration MPC, deux graphiques 6 h et
-  description complète des paramètres, du modèle comportemental et de la loi
-  de commande MPC.
-- `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active la régulation
-  automatique et choisit le mode de commande (ECO par défaut) — admin requis.
-- `/cmd?mode=0|3|4&consigne=0..100` : commande manuelle (débraye le MPC) —
+  `static/index.html` ; bandeau en haut avec mode de fonctionnement, consigne
+  courante (°C, `manuel` ou `arrêt`) et commande courante (% + Tchauffage),
+  état capteurs/MPC, phase et consigne Jour/Nuit, formulaires Régulation,
+  Jour/Nuit, Arrêt, Manuel et configuration MPC, deux graphiques 6 h et
+  description complète des modes, des paramètres, du modèle comportemental et
+  de la loi de commande MPC.
+- `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active le mode Régulation
+  (MPC consigne unique) et choisit le mode de commande ERS (ECO par défaut) —
   admin requis.
+- `/day_night?dn_day_setpoint=20&dn_night_setpoint=17&dn_day_start=07:00&dn_night_start=22:00&dn_transition_h=3&dn_steps=4&max_cmd=100&mode=0|3|4`
+  : active le mode Jour/Nuit et enregistre ses paramètres (`max_cmd` et
+  `mode` facultatifs) — admin requis. Les paramètres Jour/Nuit sont aussi
+  acceptés par `/config`.
+- `/stop` : active le mode Arrêt (commande HORS GEL 0 % puis plus aucun
+  envoi) — admin requis.
+- `/cmd?mode=0|3|4&consigne=0..100` (ou `/manual`) : commande manuelle
+  (débraye le MPC) — admin requis.
 - `/config?<paramètres MPC>` : met à jour la configuration MPC, y compris les
-  paramètres thermiques par mode (`tau_heating_h_eco`, etc.) et ceux du
-  cyclage du circulateur (`hyst_enabled`, `hyst_delta_c`, etc.) — admin requis.
-- Les boutons « Activer la régulation » et « Appliquer la configuration MPC »
-  affichent à leur droite l'état de la demande : `standby`, `en cours` ou
-  `appliqué` (retour automatique à `standby` après 5 s).
-- `/data` : état JSON temps réel (capteurs, mode, statut MPC, commande active,
-  `Tchauffage` estimé, indicateur `is_admin`, estimations `estim.heat` /
-  `estim.text` avec incertitudes).
+  paramètres Jour/Nuit (`dn_*`), les paramètres thermiques par mode
+  (`tau_heating_h_eco`, etc.) et ceux du cyclage du circulateur
+  (`hyst_enabled`, `hyst_delta_c`, etc.) — admin requis.
+- Les boutons de Régulation, Jour/Nuit, Arrêt et « Appliquer la configuration
+  MPC » affichent à leur droite l'état de la demande : `standby`, `en cours`
+  ou `appliqué` (retour automatique à `standby` après 5 s).
+- `/data` : état JSON temps réel (capteurs, `control_mode`, statut MPC,
+  commande active, `Tchauffage` estimé, indicateur `is_admin`, estimations
+  `estim.heat` / `estim.text` avec incertitudes, et pour les nouveaux modes :
+  `dn_day_setpoint`, `dn_night_setpoint`, `dn_day_start`, `dn_night_start`,
+  `dn_transition_h`, `dn_steps`, `dn_current_setpoint`, `dn_phase`,
+  `effective_setpoint` — consigne effectivement appliquée par le MPC, `null`
+  en Manuel/Arrêt).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
@@ -238,4 +295,6 @@ La logique Python peut être testée sur PC avec des modules `machine`,
 `network`, `ntptime` et `ers_tx` simulés : calcul MPC (modes complet/réduit,
 bornes, retard), construction des JSON/page, persistance `/config.json`,
 péremption capteurs, envoi HORS GEL 0 % à la perte de `Tint`, reprise MPC,
-periodicité 10 min et auto-répétition manuelle.
+periodicité 10 min, auto-répétition manuelle, planning Jour/Nuit (paliers,
+transitions centrées, chevauchement), mode Arrêt (exactement deux groupes
+HORS GEL 0 % puis silence) et routes admin.

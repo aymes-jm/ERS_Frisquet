@@ -50,11 +50,12 @@
 
 <div class="card">
 <h2>Régulation MPC</h2>
-<p class="line">Mode : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
+<p class="line">Mode de fonctionnement : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
 <p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
 <p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
 <p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span> | Tendance Text utilisée : <span id="text_trend" class="val">--</span></p>
-<h2 style="margin-top:14px">Consigne automatique</h2>
+<p class="line">Jour/Nuit : phase <span id="dn_phase" class="val">--</span> | consigne courante <span id="dn_current" class="val">--</span> °C | jour <span id="dn_day_lbl" class="val">--</span> °C (passage <span id="dn_day_start_lbl" class="val">--</span> UTC) | nuit <span id="dn_night_lbl" class="val">--</span> °C (passage <span id="dn_night_start_lbl" class="val">--</span> UTC)</p>
+<h2 style="margin-top:14px">Mode Régulation (consigne unique)</h2>
 <form id="form-auto" method="get" action="/auto" class="admin-only" hidden>
 <label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
 <label>Commande max (%) : <input id="max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
@@ -65,7 +66,31 @@
 </div>
 </form>
 <p class="sub admin-only" id="auto_msg" hidden></p>
-<h2 style="margin-top:14px">Commande manuelle (débraye le MPC)</h2>
+<h2 style="margin-top:14px">Mode Jour/Nuit (régulation MPC à consigne variable)</h2>
+<p class="sub">Les heures de changement sont en UTC. La transition est centrée sur l'heure de changement et évolue par pas à pente constante.</p>
+<form id="form-day_night" method="get" action="/day_night" class="admin-only" hidden>
+<label>Consigne jour (°C) : <input id="dn_day_setpoint" name="dn_day_setpoint" type="number" min="5" max="30" step="0.1" value="20.0"></label>
+<label>Consigne nuit (°C) : <input id="dn_night_setpoint" name="dn_night_setpoint" type="number" min="5" max="30" step="0.1" value="17.0"></label>
+<label>Passage nuit→jour (UTC) : <input id="dn_day_start" name="dn_day_start" type="time" value="07:00"></label>
+<label>Passage jour→nuit (UTC) : <input id="dn_night_start" name="dn_night_start" type="time" value="22:00"></label>
+<label>Durée transition (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
+<label>Nombre de pas : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
+<label>Commande max (%) : <input id="dn_max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
+<label>Mode de commande : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<div class="btn-row">
+<button type="submit">Activer Jour/Nuit</button>
+<span id="dn_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<h2 style="margin-top:14px">Mode Arrêt</h2>
+<p class="sub">Au passage en mode Arrêt, une commande HORS GEL 0 % est envoyée (deux groupes ERS), puis plus aucune commande n'est envoyée.</p>
+<form id="form-stop" method="get" action="/stop" class="admin-only" hidden>
+<div class="btn-row">
+<button type="submit" class="secondary">Arrêt (HORS GEL 0 % puis plus d'envoi)</button>
+<span id="stop_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<h2 style="margin-top:14px">Mode Manuel (débraye le MPC)</h2>
 <form id="form-manual" method="get" action="/cmd" class="admin-only" hidden>
 <label>Mode : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <label>Consigne : <input id="consigne" name="consigne" type="number" min="0" max="100" value="0"> %</label>
@@ -192,12 +217,15 @@
 
 <div class="card">
 <h2>Explications des paramètres</h2>
-<h3 class="explain-title">Régulation automatique et manuelle</h3>
+<h3 class="explain-title">Modes de fonctionnement</h3>
 <ul class="explain">
-<li><b>Température intérieure demandée (°C)</b> : consigne de température de la pièce utilisée par le MPC (5 à 30 °C).</li>
+<li><b>Arrêt</b> : au passage dans ce mode, une commande HORS GEL (4) à 0 % est envoyée (commande logique en deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée. Le mode est conservé au redémarrage (une commande HORS GEL 0 % est alors émise au démarrage).</li>
+<li><b>Manuel</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Le MPC est désactivé ; la commande est envoyée immédiatement puis répétée toutes les 10 min.</li>
+<li><b>Régulation</b> : régulation MPC avec une consigne unique de température intérieure (5 à 30 °C), la commande maximale et le mode de commande ERS choisi.</li>
+<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Chaque changement s'effectue sur une plage de durée configurable (3 h par défaut) centrée sur l'heure de changement ; dans cette plage la consigne évolue par paliers réguliers (pente constante) en un nombre de pas configurable (4 par défaut). Les plages de transition ne doivent pas se chevaucher (durée ≤ écart minimal entre les deux heures).</li>
+<li><b>Température intérieure demandée (°C)</b> : consigne utilisée par le MPC en mode Régulation (5 à 30 °C).</li>
 <li><b>Commande max (%)</b> : plafond appliqué à la commande calculée par le MPC (0 à 100 %).</li>
-<li><b>Mode de commande (auto)</b> : mode ERS envoyé avec la commande automatique : ECO (0, défaut), CONFORT (3) ou HORS GEL (4). Chaque mode utilise ses propres constante chauffage, gain K_h et gain K_o.</li>
-<li><b>Commande manuelle</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Elle désactive le MPC, est envoyée immédiatement puis répétée toutes les 10 min ; « Activer la régulation » réactive le MPC.</li>
+<li><b>Mode de commande</b> : mode ERS envoyé avec la commande automatique (Régulation ou Jour/Nuit) : ECO (0, défaut), CONFORT (3) ou HORS GEL (4). Chaque mode utilise ses propres constante chauffage, gain K_h et gain K_o.</li>
 <li><b>États standby / en cours / appliqué</b> : à droite des boutons, indiquent l'état de la demande (prêt, traitement en cours, paramètres appliqués).</li>
 </ul>
 <h3 class="explain-title">Cyclage du circulateur (hystérésis en mode automatique)</h3>
