@@ -124,8 +124,10 @@ class MQTTClient:
         raise MQTTException(r)
 
     def disconnect(self):
-        self.sock.write(b"\xe0\0")
-        self.sock.close()
+        try:
+            self.sock.write(b"\xe0\0")
+        finally:
+            self.sock.close()
 
     def ping(self):
         self.sock.write(b"\xc0\0")

@@ -3339,6 +3339,7 @@ def main():
         # Client MQTT : capteurs intérieur et extérieur
         if mqtt_client is None:
             if sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_mqtt_ms) >= 0:
+                client = None
                 try:
                     client = MQTTClient(
                         MQTT_CLIENT_ID, MQTT_HOST,
@@ -3355,6 +3356,13 @@ def main():
                         last_error = None
                     print("MQTT OK", MQTT_HOST, MQTT_TOPIC, MQTT_TOPIC_WIND)
                 except Exception as e:
+                    # Ferme le socket éventuellement créé avant l'échec pour
+                    # ne pas laisser de PCB lwIP en attente du ramasse-miettes.
+                    try:
+                        if client is not None and getattr(client, "sock", None):
+                            client.sock.close()
+                    except Exception:
+                        pass
                     mqtt_client = None
                     last_error = "MQTT: %s" % e
                     print("MQTT ERR", e)
