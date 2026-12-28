@@ -471,7 +471,7 @@ function drawTempChart(){
   var ctx=c.ctx,CW=c.CW,CH=c.CH;
   if(!chartData||!chartData.samples||chartData.samples.length===0){chartNoData(ctx,CW,CH);return;}
   var samples=chartData.samples;var W=chartWindow;
-  var left=68,right=20,top=32,bottom=34;
+  var left=68,right=72,top=32,bottom=34;
   var pw=CW-left-right,ph=CH-top-bottom;
   var tmin=null,tmax=null;
   for(var i=0;i<samples.length;i++){
@@ -488,6 +488,7 @@ function drawTempChart(){
     var y=top+g*ph/4;
     var tv=tmax-g*(tmax-tmin)/4;
     ctx.fillStyle='#333';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillText(tv.toFixed(1)+' °C',left-6,y);
+    ctx.textAlign='left';ctx.fillText(tv.toFixed(1)+' °C',left+pw+6,y);
   }
   drawLine(ctx,samples,1,'#1f77b4',left,pw,W,yTemp,false);
   drawLine(ctx,samples,2,'#2ca02c',left,pw,W,yTemp,false);
