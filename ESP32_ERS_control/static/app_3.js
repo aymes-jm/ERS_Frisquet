@@ -21,6 +21,35 @@
   if(tbm){tbm.addEventListener('click',function(){showAdminTab('modes');});}
   var tbs=document.getElementById('tab_btn_security');
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
+  var tbw=document.getElementById('tab_btn_wifi');
+  if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
+  var fw=document.getElementById('form-wifi');
+  if(fw){
+    fw.addEventListener('submit',function(e){
+      e.preventDefault();
+      if(applyState.wifi==='en cours'){return;}
+      var ss=document.getElementById('wifi_ssid');
+      var pw=document.getElementById('wifi_password');
+      var msg=document.getElementById('wifi_msg');
+      if(!ss||!ss.value){if(msg){msg.textContent='Erreur : SSID requis';}return;}
+      setApplyState('wifi','en cours');
+      if(msg){msg.textContent='';}
+      queueNet(function(){
+        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:'ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:''),cache:'no-store',credentials:'same-origin'},8000,'json');
+      }).then(function(out){
+        var r=out.resp;var j=out.body||{};
+        if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status));}
+        dirty.wifi=false;
+        if(pw){pw.value='';}
+        if(msg){msg.textContent='WiFi enregistré — redémarrage du module en cours...';}
+        setApplyState('wifi','appliqué');
+        dataEpoch++;
+      }).catch(function(err){
+        if(msg){msg.textContent='Erreur : '+(err&&err.message?err.message:'connexion');}
+        setApplyState('wifi','standby');
+      });
+    });
+  }
   var fl=document.getElementById('form-login');
   if(fl){
     fl.addEventListener('submit',function(e){
@@ -129,22 +158,4 @@ function drawAxes(ctx,left,top,pw,ph,W){
   for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}
   ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.beginPath();
   ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);ctx.lineTo(left+pw,top);ctx.stroke();
-}
-function drawLegend(ctx,x,y,color,label){
-  ctx.fillStyle=color;ctx.fillRect(x,y-1,14,3);
-  ctx.fillStyle='#333';ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(label,x+18,y);
-  return x+30+ctx.measureText(label).width;
-}
-function drawLine(ctx,samples,idx,color,left,pw,W,yFn,step){
-  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
-  var started=false;var prevY=0;
-  for(var i=0;i<samples.length;i++){
-    var v=samples[i][idx];if(v===null||v===undefined){started=false;continue;}
-    var x=xPos(samples[i][0],left,pw,W);var y=yFn(v);
-    if(!started){ctx.moveTo(x,y);started=true;}
-    else if(step){ctx.lineTo(x,prevY);ctx.lineTo(x,y);}
-    else{ctx.lineTo(x,y);}
-    prevY=y;
-  }
-  ctx.stroke();
 }

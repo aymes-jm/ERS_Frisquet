@@ -7,16 +7,38 @@
 import gc
 import network
 import time
+try:
+    import ujson as json
+except ImportError:
+    import json
 
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
+WIFI_CONFIG_PATH = "/wifi.json"
 MDNS_HOSTNAME = "frisquet-ers-control"
 
 _sta = None
 
 
+def load_wifi_config():
+    global WIFI_SSID, WIFI_PASSWORD
+    try:
+        with open(WIFI_CONFIG_PATH, "r") as fh:
+            data = json.loads(fh.read())
+        ssid = data.get("ssid")
+        pwd = data.get("password")
+        if (isinstance(ssid, str) and 1 <= len(ssid.encode("utf-8")) <= 32):
+            WIFI_SSID = ssid
+        if isinstance(pwd, str) and len(pwd.encode("utf-8")) <= 64:
+            WIFI_PASSWORD = pwd
+    except Exception:
+        pass
+    return WIFI_SSID, WIFI_PASSWORD
+
+
 def connect(timeout_ms=15000):
     global _sta
+    load_wifi_config()
     try:
         network.hostname(MDNS_HOSTNAME)
     except Exception as e:

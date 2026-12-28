@@ -1,7 +1,7 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
-var dirty={auto:false,manual:false,cfg:false,dn:false,security:false};
-var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby'};
-var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null};
+var dirty={auto:false,manual:false,cfg:false,dn:false,security:false,wifi:false};
+var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby',wifi:'standby'};
+var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null,wifi:null};
 var isAdmin=null;
 var adminTab='modes';
 var opModeTouched=false;
@@ -28,12 +28,16 @@ function showAdminTab(name){
   adminTab=name;
   var mc=document.getElementById('mode_card');
   var sc=document.getElementById('security_card');
+  var wc=document.getElementById('wifi_card');
   if(mc){mc.hidden=!isAdmin||name!=='modes';}
   if(sc){sc.hidden=!isAdmin||name!=='security';}
+  if(wc){wc.hidden=!isAdmin||name!=='wifi';}
   var tb1=document.getElementById('tab_btn_modes');
   var tb2=document.getElementById('tab_btn_security');
+  var tb3=document.getElementById('tab_btn_wifi');
   if(tb1){tb1.className='tab-btn'+(name==='modes'?' active':'');tb1.setAttribute('aria-selected',name==='modes'?'true':'false');}
   if(tb2){tb2.className='tab-btn'+(name==='security'?' active':'');tb2.setAttribute('aria-selected',name==='security'?'true':'false');}
+  if(tb3){tb3.className='tab-btn'+(name==='wifi'?' active':'');tb3.setAttribute('aria-selected',name==='wifi'?'true':'false');}
 }
 function updateAuthUI(){
   var admin=!!isAdmin;
@@ -74,6 +78,7 @@ trackForm('form-day_night','dn','dn');
 trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 trackForm('form-security','security','security');
+trackForm('form-wifi','wifi','wifi');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function applyData(d){
@@ -184,6 +189,7 @@ function applyData(d){
   }
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
+  if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null&&!dirty.wifi){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
   var bl=document.getElementById('boot_log');
   if(bl){
     var bootLabels={WDT:'Watchdog',PWRON:'Mise sous tension / brownout',HARD:'Reset matériel / logiciel / panique',SOFT:'Soft reset',DEEPSLEEP:'Réveil deepsleep',UNKNOWN:'Inconnue'};
@@ -339,6 +345,35 @@ function submitForm(kind,form){
   if(tbm){tbm.addEventListener('click',function(){showAdminTab('modes');});}
   var tbs=document.getElementById('tab_btn_security');
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
+  var tbw=document.getElementById('tab_btn_wifi');
+  if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
+  var fw=document.getElementById('form-wifi');
+  if(fw){
+    fw.addEventListener('submit',function(e){
+      e.preventDefault();
+      if(applyState.wifi==='en cours'){return;}
+      var ss=document.getElementById('wifi_ssid');
+      var pw=document.getElementById('wifi_password');
+      var msg=document.getElementById('wifi_msg');
+      if(!ss||!ss.value){if(msg){msg.textContent='Erreur : SSID requis';}return;}
+      setApplyState('wifi','en cours');
+      if(msg){msg.textContent='';}
+      queueNet(function(){
+        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:'ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:''),cache:'no-store',credentials:'same-origin'},8000,'json');
+      }).then(function(out){
+        var r=out.resp;var j=out.body||{};
+        if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status));}
+        dirty.wifi=false;
+        if(pw){pw.value='';}
+        if(msg){msg.textContent='WiFi enregistré — redémarrage du module en cours...';}
+        setApplyState('wifi','appliqué');
+        dataEpoch++;
+      }).catch(function(err){
+        if(msg){msg.textContent='Erreur : '+(err&&err.message?err.message:'connexion');}
+        setApplyState('wifi','standby');
+      });
+    });
+  }
   var fl=document.getElementById('form-login');
   if(fl){
     fl.addEventListener('submit',function(e){

@@ -38,6 +38,8 @@ except ImportError:
 # --- Configuration ---
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
+WIFI_CONFIG_PATH = "/wifi.json"
+wifi_reboot_ms = None
 HTTP_PORT = 80
 WDT_TIMEOUT_MS = 20000      # watchdog matériel/logiciel de la tâche principale
 
@@ -1800,6 +1802,11 @@ def stream_data_json(is_admin=False, full=False):
     yield str(last_sent_mode)
     yield ',"is_admin":'
     yield admin_s
+    yield ',"wifi_ssid":'
+    if is_admin and full:
+        yield _json_str(WIFI_SSID)
+    else:
+        yield "null"
     yield ',"estim":'
     yield _estim_json()
     yield ',"mem":'
@@ -2704,11 +2711,55 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
         return _http_json_response(
             "200 OK", '{"ok":true}', "", keep_alive)
 
-    if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config", "/security"):
+    if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config", "/security", "/wifi"):
         if not is_admin:
             return _http_json_response(
                 "403 Forbidden",
                 '{"ok":false,"error":"Administrateur requis"}', "", keep_alive)
+
+    if route == "/wifi":
+        if method != "POST":
+            return _http_json_response(
+                "405 Method Not Allowed", '{"ok":false,"error":"POST requis"}',
+                "", keep_alive)
+        global WIFI_SSID, WIFI_PASSWORD, wifi_reboot_ms
+        params = parse_query(body_text)
+        ssid = params.get("ssid")
+        password = params.get("password")
+        if ssid is None or password is None:
+            return _http_json_response(
+                "400 Bad Request",
+                '{"ok":false,"error":"SSID et mot de passe requis"}',
+                "", keep_alive)
+        if len(ssid.encode("utf-8")) < 1 or len(ssid.encode("utf-8")) > 32:
+            return _http_json_response(
+                "400 Bad Request",
+                '{"ok":false,"error":"SSID invalide (1..32 octets)"}',
+                "", keep_alive)
+        if len(password.encode("utf-8")) > 64:
+            return _http_json_response(
+                "400 Bad Request",
+                '{"ok":false,"error":"Mot de passe trop long (max 64 octets)"}',
+                "", keep_alive)
+        try:
+            with open(WIFI_CONFIG_PATH, "w") as fh:
+                fh.write('{"ssid":%s,"password":%s}' % (
+                    _json_str(ssid), _json_str(password)))
+        except Exception as e:
+            return _http_json_response(
+                "500 Internal Server Error",
+                '{"ok":false,"error":"Erreur sauvegarde WiFi"}',
+                "", keep_alive)
+        WIFI_SSID = ssid
+        WIFI_PASSWORD = password
+        try:
+            import wifi_boot
+            wifi_boot.WIFI_SSID = ssid
+            wifi_boot.WIFI_PASSWORD = password
+        except Exception:
+            pass
+        wifi_reboot_ms = time.ticks_add(time.ticks_ms(), 1500)
+        return _http_json_response("200 OK", '{"ok":true}', "", keep_alive)
 
     ajax = headers.get("x-requested-with", "").lower() == "fetch"
     if route == "/cmd" or route == "/manual":
@@ -3274,6 +3325,7 @@ def main():
     global boot_ms, circulator_on, circulator_last_switch_ms
     global last_text_slope_c_per_h
     global auto_msg, web_last_seen_ms, safety_status
+    global WIFI_SSID, WIFI_PASSWORD, wifi_reboot_ms
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -3286,6 +3338,8 @@ def main():
     boot_reset_cause = None
     try:
         import wifi_boot
+        WIFI_SSID = getattr(wifi_boot, "WIFI_SSID", WIFI_SSID)
+        WIFI_PASSWORD = getattr(wifi_boot, "WIFI_PASSWORD", WIFI_PASSWORD)
         sta = wifi_boot.get_sta()
         boot_ticks_ms = getattr(wifi_boot, "boot_ticks_ms", None)
         boot_reset_cause = getattr(wifi_boot, "boot_reset_cause", None)
@@ -3751,6 +3805,16 @@ def main():
         # (l'écriture se fait une seule fois par démarrage).
         if ntp_synced and _boot_log_stamped is None:
             _boot_log_stamp()
+
+        if wifi_reboot_ms is not None and time.ticks_diff(
+                time.ticks_ms(), wifi_reboot_ms) >= 0:
+            wifi_reboot_ms = None
+            print("WIFI REBOOT")
+            try:
+                import machine as _mreset
+                _mreset.reset()
+            except Exception:
+                pass
 
         if wdt is not None:
             try:

@@ -1,3 +1,21 @@
+function drawLegend(ctx,x,y,color,label){
+  ctx.fillStyle=color;ctx.fillRect(x,y-1,14,3);
+  ctx.fillStyle='#333';ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(label,x+18,y);
+  return x+30+ctx.measureText(label).width;
+}
+function drawLine(ctx,samples,idx,color,left,pw,W,yFn,step){
+  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+  var started=false;var prevY=0;
+  for(var i=0;i<samples.length;i++){
+    var v=samples[i][idx];if(v===null||v===undefined){started=false;continue;}
+    var x=xPos(samples[i][0],left,pw,W);var y=yFn(v);
+    if(!started){ctx.moveTo(x,y);started=true;}
+    else if(step){ctx.lineTo(x,prevY);ctx.lineTo(x,y);}
+    else{ctx.lineTo(x,y);}
+    prevY=y;
+  }
+  ctx.stroke();
+}
 function drawTempChart(){
   var c=chartSetup('chart-temp');if(!c){return;}
   var ctx=c.ctx,CW=c.CW,CH=c.CH;

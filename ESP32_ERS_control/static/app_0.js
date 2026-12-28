@@ -1,7 +1,7 @@
 function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
-var dirty={auto:false,manual:false,cfg:false,dn:false,security:false};
-var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby'};
-var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null};
+var dirty={auto:false,manual:false,cfg:false,dn:false,security:false,wifi:false};
+var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby',wifi:'standby'};
+var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null,wifi:null};
 var isAdmin=null;
 var adminTab='modes';
 var opModeTouched=false;
@@ -28,12 +28,16 @@ function showAdminTab(name){
   adminTab=name;
   var mc=document.getElementById('mode_card');
   var sc=document.getElementById('security_card');
+  var wc=document.getElementById('wifi_card');
   if(mc){mc.hidden=!isAdmin||name!=='modes';}
   if(sc){sc.hidden=!isAdmin||name!=='security';}
+  if(wc){wc.hidden=!isAdmin||name!=='wifi';}
   var tb1=document.getElementById('tab_btn_modes');
   var tb2=document.getElementById('tab_btn_security');
+  var tb3=document.getElementById('tab_btn_wifi');
   if(tb1){tb1.className='tab-btn'+(name==='modes'?' active':'');tb1.setAttribute('aria-selected',name==='modes'?'true':'false');}
   if(tb2){tb2.className='tab-btn'+(name==='security'?' active':'');tb2.setAttribute('aria-selected',name==='security'?'true':'false');}
+  if(tb3){tb3.className='tab-btn'+(name==='wifi'?' active':'');tb3.setAttribute('aria-selected',name==='wifi'?'true':'false');}
 }
 function updateAuthUI(){
   var admin=!!isAdmin;
@@ -74,5 +78,6 @@ trackForm('form-day_night','dn','dn');
 trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 trackForm('form-security','security','security');
+trackForm('form-wifi','wifi','wifi');
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}

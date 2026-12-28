@@ -106,6 +106,7 @@ function applyData(d){
   }
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
+  if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null&&!dirty.wifi){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
   var bl=document.getElementById('boot_log');
   if(bl){
     var bootLabels={WDT:'Watchdog',PWRON:'Mise sous tension / brownout',HARD:'Reset matériel / logiciel / panique',SOFT:'Soft reset',DEEPSLEEP:'Réveil deepsleep',UNKNOWN:'Inconnue'};
