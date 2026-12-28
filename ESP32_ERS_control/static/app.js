@@ -313,10 +313,23 @@ function submitForm(kind,form){
       var msg=document.getElementById('login_msg');
       if(!inp){return;}
       if(msg){msg.textContent='Connexion...';}
-      fetch('/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'})
-        .then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:(r.ok&&!!j.ok),error:j.error||''};});})
+      fetchWithTimeout('/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'},6000,'json')
+        .then(function(out){
+          var r=out.resp;var j=out.body||{};
+          return {ok:(r.ok&&!!j.ok),error:j.error||''};
+        })
         .then(function(res){
-          if(res.ok){window.location.reload();}
+          if(res.ok){
+            // Pas de rechargement complet : on récupère /data avec la nouvelle
+            // session et on affiche immédiatement l'interface admin (évite un
+            // second chargement de tous les assets sur l'ESP32).
+            dataEpoch++;
+            fetchDataSerial(6000).then(function(dres){
+              if(dres.resp.ok&&dres.body&&dres.body.is_admin){
+                isAdmin=true;updateAuthUI();applyData(dres.body);
+              }else{window.location.reload();}
+            },function(){window.location.reload();});
+          }
           else{if(msg){msg.textContent=res.error||'Mot de passe incorrect';}inp.value='';}
         }).catch(function(){if(msg){msg.textContent='Erreur de connexion';}});
     });

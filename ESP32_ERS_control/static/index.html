@@ -5,7 +5,76 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <noscript><meta http-equiv="refresh" content="5"></noscript>
 <title>Frisquet-ERS-control</title>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="icon" href="data:,">
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#eef2f7;color:#1f2937;margin:0;padding:18px;}
+.wrap{max-width:960px;margin:0 auto;}
+h1{text-align:center;color:#0f4c81;margin:0 0 6px;font-size:28px;}
+.clock{text-align:center;font-size:15px;color:#475569;margin:0 0 16px;}
+h2{font-size:17px;color:#0f4c81;margin:0 0 10px;}
+.card{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.08);padding:14px 18px;margin-bottom:14px;}
+.line{margin:7px 0;line-height:1.5;font-size:15px;}
+.sub{margin:8px 0 0;color:#64748b;font-size:13px;}
+.sub:empty{display:none;}
+.val{font-weight:600;color:#0f172a;}
+[hidden]{display:none!important;}
+.err{color:#b91c1c;font-weight:600;}
+.ok{color:#15803d;font-weight:600;}
+form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 12px;}
+form.grid{display:block;margin:8px 0 12px;}
+.cfg-group{margin:0 0 12px;}
+.cfg-group h3{font-size:14px;color:#0f4c81;margin:0 0 6px;padding-bottom:3px;border-bottom:1px solid #e2e8f0;}
+.cfg-row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;}
+.btn-row{display:inline-flex;align-items:center;gap:10px;margin-top:2px;}
+.apply-state{display:inline-block;min-width:68px;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:600;text-align:center;}
+.state-standby{background:#e2e8f0;color:#475569;}
+.state-loading{background:#fef3c7;color:#b45309;}
+.state-applied{background:#dcfce7;color:#15803d;}
+.chart-title{font-size:15px;color:#334155;margin:14px 0 6px;font-weight:600;}
+.summary-card{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 18px;align-items:start;text-align:center;}
+.summary-item{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.summary-label{font-size:13px;color:#475569;text-transform:uppercase;letter-spacing:.04em;}
+.summary-value{font-size:28px;line-height:1.2;font-weight:700;color:#0f4c81;overflow-wrap:break-word;}
+.summary-mode{font-size:20px;line-height:1.35;padding-top:3px;}
+.mode-picker{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:10px 0 14px;}
+.mode-option{display:flex;align-items:flex-start;gap:8px;border:1px solid #cbd5e1;border-radius:10px;padding:10px;cursor:pointer;background:#f8fafc;}
+.mode-option:hover{border-color:#94a3b8;background:#f1f5f9;}
+.mode-option.selected{border-color:#0f4c81;background:#e8f1fb;box-shadow:0 0 0 1px #0f4c81;}
+.mode-option input[type=radio]{margin:3px 0 0;padding:0;border:0;width:auto;accent-color:#0f4c81;flex:0 0 auto;}
+.mode-option-body{display:flex;flex-direction:column;gap:2px;}
+.mode-option-title{font-size:15px;font-weight:700;color:#0f4c81;}
+.mode-option-desc{font-size:12px;line-height:1.35;color:#64748b;}
+.mode-panel{border-top:1px solid #e2e8f0;padding-top:10px;}
+.mode-panel h3{font-size:15px;color:#0f4c81;margin:0 0 4px;}
+.mode-form{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:8px 0 10px;}
+.mode-form label{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.mode-form .btn-row{margin-top:4px;}
+.mode-apply{min-width:220px;}
+.mode-form .apply-state{min-width:86px;}
+.model-eq{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin:6px 0;font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.45;overflow-x:auto;white-space:pre;}
+.explain-title{font-size:14px;color:#0f4c81;margin:12px 0 4px;}
+.explain{margin:4px 0 10px;padding-left:20px;line-height:1.55;font-size:14px;}
+.explain li{margin:3px 0;}
+label{font-size:14px;}
+select,input{font-size:15px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#0f172a;margin-left:4px;}
+input[type=number]{width:80px;}
+input[type=time]{width:100px;}
+form.grid input[type=number]{width:80px;}
+button{background:#0f4c81;color:#fff;border:0;border-radius:7px;padding:8px 16px;font-size:15px;cursor:pointer;}
+button:hover{background:#0b3a63;}
+button.secondary{background:#64748b;padding:5px 10px;font-size:13px;}
+button.secondary:hover{background:#475569;}
+.inline-form{display:inline-flex;margin:0 0 0 10px;}
+canvas{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;border-radius:8px;}
+@media(max-width:760px){.summary-card{grid-template-columns:repeat(2,minmax(0,1fr));}.mode-picker{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:600px){body{padding:10px;}.card{padding:12px;}h1{font-size:23px;}.cfg-row{gap:8px;}.summary-value{font-size:22px;}.summary-mode{font-size:17px;}.mode-picker{grid-template-columns:1fr;}.mode-apply{min-width:0;}.mode-form{width:100%;}}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;}
+.tab-btn{background:#e2e8f0;color:#334155;border-radius:8px 8px 0 0;padding:8px 16px;font-size:15px;font-weight:600;}
+.tab-btn:hover{background:#cbd5e1;}
+.tab-btn.active{background:#0f4c81;color:#fff;}
+.tab-btn.active:hover{background:#0b3a63;}
+
+</style>
 </head>
 <body>
 <div class="wrap">
@@ -355,6 +424,484 @@ w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</
 </div>
 </div>
 </div>
-<script src="/app.js?v=6"></script>
+<script>
+function setText(id,v){var e=document.getElementById(id);if(e){e.textContent=(v===null||v===undefined)?'--':String(v);}}
+var dirty={auto:false,manual:false,cfg:false,dn:false,security:false};
+var applyState={auto:'standby',manual:'standby',config:'standby',password:'standby',dn:'standby',stop:'standby',security:'standby'};
+var applyTimers={auto:null,manual:null,config:null,password:null,dn:null,stop:null,security:null};
+var isAdmin=null;
+var adminTab='modes';
+var opModeTouched=false;
+var OP_MODES=['stop','manual','auto','day_night'];
+var MODE_LABELS={stop:'ARRÊT',manual:'MANUEL',auto:'RÉGULATION (MPC)',day_night:'JOUR/NUIT (MPC)'};
+function showModePanel(mode){
+  for(var i=0;i<OP_MODES.length;i++){
+    var m=OP_MODES[i];
+    var p=document.getElementById('panel-'+m);
+    if(p){p.hidden=(m!==mode);}
+    var r=document.getElementById('op_mode_'+m);
+    var o=document.getElementById('opt_'+m);
+    if(o){o.className='mode-option'+((r&&r.checked)?' selected':'');}
+  }
+}
+function selectOpMode(mode){
+  for(var i=0;i<OP_MODES.length;i++){
+    var r=document.getElementById('op_mode_'+OP_MODES[i]);
+    if(r){r.checked=(OP_MODES[i]===mode);}
+  }
+  showModePanel(mode);
+}
+function showAdminTab(name){
+  adminTab=name;
+  var mc=document.getElementById('mode_card');
+  var sc=document.getElementById('security_card');
+  if(mc){mc.hidden=!isAdmin||name!=='modes';}
+  if(sc){sc.hidden=!isAdmin||name!=='security';}
+  var tb1=document.getElementById('tab_btn_modes');
+  var tb2=document.getElementById('tab_btn_security');
+  if(tb1){tb1.className='tab-btn'+(name==='modes'?' active':'');tb1.setAttribute('aria-selected',name==='modes'?'true':'false');}
+  if(tb2){tb2.className='tab-btn'+(name==='security'?' active':'');tb2.setAttribute('aria-selected',name==='security'?'true':'false');}
+}
+function updateAuthUI(){
+  var admin=!!isAdmin;
+  var els=document.querySelectorAll('.admin-only');
+  for(var i=0;i<els.length;i++){els[i].hidden=!admin;}
+  var lv=document.getElementById('login_view');if(lv){lv.hidden=admin;}
+  var av=document.getElementById('admin_view');if(av){av.hidden=!admin;}
+  showAdminTab(adminTab);
+}
+function setApplyState(kind,state){
+  applyState[kind]=state;
+  if(applyTimers[kind]){clearTimeout(applyTimers[kind]);applyTimers[kind]=null;}
+  var e=document.getElementById(kind+'_state');if(e){
+    e.textContent=state;
+    var cls=state==='en cours'?'loading':(state==='appliqué'?'applied':'standby');
+    e.className='apply-state state-'+cls;
+  }
+  if(state==='appliqué'){
+    applyTimers[kind]=setTimeout(function(){
+      applyTimers[kind]=null;
+      if(applyState[kind]==='appliqué'){setApplyState(kind,'standby');}
+    },5000);
+  }
+}
+function trackForm(id,dirtyKey,stateKey){
+  var f=document.getElementById(id);if(!f){return;}
+  function changed(){
+    dirty[dirtyKey]=true;
+    if(stateKey&&applyState[stateKey]!=='en cours'){
+      applyState[stateKey]='standby';setApplyState(stateKey,'standby');
+    }
+  }
+  f.addEventListener('input',changed);
+  f.addEventListener('change',changed);
+}
+trackForm('form-auto','auto','auto');
+trackForm('form-day_night','dn','dn');
+trackForm('form-manual','manual','manual');
+trackForm('form-config','cfg','config');
+trackForm('form-security','security','security');
+function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
+function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
+function applyData(d){
+  var admin=!!d.is_admin;
+  if(isAdmin!==admin){isAdmin=admin;updateAuthUI();}
+  setText('utc',d.utc);setText('valid_count',d.valid_count);setText('last_read_utc',d.last_read_utc);
+  setText('int_temp',d.int_temp);setText('int_hum',d.int_hum);setText('int_press',d.int_press);
+  setText('ext_temp',d.ext_temp);setText('ext_unit',d.ext_unit);setText('ext_hum',d.ext_hum);
+  setText('wind_act',d.wind_act);setText('wind_unit',d.wind_unit);setText('wind_avg',d.wind_avg);
+  setText('wind_max',d.wind_max);setText('wind_dir',d.wind_dir);setText('ext_last_utc',d.ext_last_utc);
+  setText('err',d.err);
+  var errEl=document.getElementById('err');
+  if(errEl){errEl.className=(d.err==='Aucune')?'ok':'err';}
+  setText('cmd_status',d.status);setText('elapsed',d.elapsed);
+  var cmLabel=MODE_LABELS[d.control_mode]||String(d.control_mode||'--');
+  setText('control_mode',cmLabel);
+  setText('summary_mode',cmLabel);
+  setText('mode_active',cmLabel);
+  setText('mpc_model',d.mpc_model);
+  setText('indoor_state',d.indoor_ok?'OK':'absent');
+  setText('outdoor_state',d.outdoor_ok?'OK':'absent (repli Tint seul)');
+  setText('mpc_status',d.mpc_status);
+  setText('active_cmd',d.active_cmd===null?'--':d.active_cmd);
+  setText('active_tw',d.active_tw===null?'--':Number(d.active_tw).toFixed(1));
+  var tintText='--';
+  if(d.int_temp!==null&&d.int_temp!==undefined&&d.int_temp!=='--'){
+    var tintVal=Number(d.int_temp);
+    if(!isNaN(tintVal)){tintText=tintVal.toFixed(1)+' °C';}
+  }
+  setText('summary_tint',tintText);
+  var spText='--';
+  if((d.control_mode==='auto'||d.control_mode==='day_night')&&d.effective_setpoint!==null&&d.effective_setpoint!==undefined){
+    spText=Number(d.effective_setpoint).toFixed(1)+' °C';
+  }else if(d.control_mode==='manual'){
+    spText='manuel';
+  }else if(d.control_mode==='stop'){
+    spText='arrêt';
+  }
+  setText('summary_setpoint',spText);
+  setText('dn_phase',d.dn_phase||'--');
+  setText('dn_current',(d.dn_current_setpoint!==null&&d.dn_current_setpoint!==undefined)?Number(d.dn_current_setpoint).toFixed(1):'--');
+  setText('dn_day_lbl',(d.dn_day_setpoint!==null&&d.dn_day_setpoint!==undefined)?Number(d.dn_day_setpoint).toFixed(1):'--');
+  setText('dn_night_lbl',(d.dn_night_setpoint!==null&&d.dn_night_setpoint!==undefined)?Number(d.dn_night_setpoint).toFixed(1):'--');
+  setText('dn_day_start_lbl',d.dn_day_start||'--');
+  setText('dn_night_start_lbl',d.dn_night_start||'--');
+  var cmdText='--';
+  if(d.active_cmd!==null&&d.active_cmd!==undefined){
+    cmdText=String(d.active_cmd)+' %';
+    var twTheory=(d.active_tw_theory!==undefined)?d.active_tw_theory:d.active_tw;
+    if(twTheory!==null&&twTheory!==undefined){
+      cmdText+=' ('+Number(twTheory).toFixed(1)+' °C)';
+    }
+  }
+  setText('summary_cmd',cmdText);
+  var circText='non actif';
+  if(d.circulator_on===true){circText='ON (chauffage autorisé)';}
+  else if(d.circulator_on===false){circText='OFF (commande 0 %)';}
+  setText('circulator_state',circText);
+  if(d.text_trend_c_per_h!==undefined&&d.text_trend_c_per_h!==null){
+    var tt=Number(d.text_trend_c_per_h);
+    setText('text_trend',(tt>=0?'+':'')+tt.toFixed(2)+' °C/h');
+  }else{
+    setText('text_trend','--');
+  }
+  var est=d.estim||{};var eh=est.heat||{};var et=est.text||{};
+  if(eh.ready){
+    setText('est_tau_h',Number(eh.tau).toFixed(2)+' ± '+Number(eh.tau_sigma).toFixed(2)+' h');
+    setText('est_kh',Number(eh.gain).toFixed(2)+' ± '+Number(eh.gain_sigma).toFixed(2));
+  }else{
+    setText('est_tau_h','--');setText('est_kh','--');
+  }
+  if(et.ready){
+    setText('est_tau_o',Number(et.tau).toFixed(2)+' ± '+Number(et.tau_sigma).toFixed(2)+' h');
+    setText('est_ko',Number(et.gain).toFixed(2)+' ± '+Number(et.gain_sigma).toFixed(2));
+  }else{
+    setText('est_tau_o','--');setText('est_ko','--');
+  }
+  var hn=eh.n||0;var tn=et.n||0;
+  setText('est_samples','Échantillons — chauffage (>10 %) : '+hn+(eh.ready?'':' (en cours)')+' | extérieur (|ΔText| ≥ 0,5 °C/h) : '+tn+(et.ready?'':' (en cours)')+' | minimum 12.');
+  setText('next_cmd',d.next_cmd);
+  setText('auto_msg',d.auto_msg||'');
+  setText('config_msg',d.config_msg||'');
+  if(!dirty.auto){setInput('auto_setpoint',Number(d.auto_setpoint).toFixed(1),'auto');setInput('max_cmd',d.max_cmd,'auto');}
+  if(d.auto_mode!==undefined){setSelect('auto_mode',d.auto_mode,'auto');}
+  if(!dirty.dn){
+    setInput('dn_day_setpoint',Number(d.dn_day_setpoint).toFixed(1),'dn');
+    setInput('dn_night_setpoint',Number(d.dn_night_setpoint).toFixed(1),'dn');
+    setInput('dn_day_start',d.dn_day_start,'dn');
+    setInput('dn_night_start',d.dn_night_start,'dn');
+    setInput('dn_transition_h',d.dn_transition_h,'dn');
+    setInput('dn_steps',d.dn_steps,'dn');
+    setInput('dn_max_cmd',d.max_cmd,'dn');
+  }
+  if(d.auto_mode!==undefined){setSelect('dn_auto_mode',d.auto_mode,'dn');}
+  setSelect('mode',d.last_sent_mode,'manual');
+  setInput('consigne',d.last_sent_setpoint,'manual');
+  if(d.mpc_params){
+    var ck=['n_pred','n_ctrl','delay_samples','tau_outdoor_h','text_trend_window_h','hyst_delta_c','hyst_min_on_min','hyst_min_off_min','hyst_min_cmd_pct','pred_weight_base','pred_weight_gain','cmd_weight_base','cmd_weight_gain','level_weight','tau_heating_h_eco','gain_heating_eco','gain_outdoor_eco','tau_heating_h_confort','gain_heating_confort','gain_outdoor_confort','tau_heating_h_hors_gel','gain_heating_hors_gel','gain_outdoor_hors_gel'];
+    for(var i=0;i<ck.length;i++){if(d.mpc_params[ck[i]]!==undefined){setInput('cfg_'+ck[i],d.mpc_params[ck[i]],'cfg');}}
+    if(d.mpc_params.hyst_enabled!==undefined){setSelect('cfg_hyst_enabled',d.mpc_params.hyst_enabled,'cfg');}
+  }
+  if(!dirty.security){
+    if(d.web_watchdog_enabled!==undefined){setSelect('sec_web_enabled',d.web_watchdog_enabled?'1':'0','security');}
+    if(d.web_watchdog_hours!==undefined){setInput('sec_web_hours',Number(d.web_watchdog_hours).toFixed(1),'security');}
+    if(d.temp_stop_enabled!==undefined){setSelect('sec_temp_enabled',d.temp_stop_enabled?'1':'0','security');}
+    if(d.temp_stop_c!==undefined){setInput('sec_temp_c',Number(d.temp_stop_c).toFixed(1),'security');}
+  }
+  setText('security_msg',d.security_msg||'');
+  setText('safety_status',d.safety_status||'Aucune');
+  if(!opModeTouched&&MODE_LABELS[d.control_mode]){selectOpMode(d.control_mode);}
+}
+function fetchWithTimeout(url,opts,timeoutMs,bodyKind){
+  opts=opts||{};
+  var ctrl=null;var timer=null;
+  if(typeof AbortController!=='undefined'){
+    ctrl=new AbortController();
+    opts.signal=ctrl.signal;
+    timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},timeoutMs||6000);
+  }
+  function done(){if(timer){clearTimeout(timer);timer=null;}}
+  return fetch(url,opts).then(function(r){
+    if(bodyKind==='text'){
+      return r.text().then(function(t){return {resp:r,body:t};});
+    }
+    if(bodyKind==='json'){
+      return r.json().then(function(j){return {resp:r,body:j};});
+    }
+    return r;
+  }).then(function(v){done();return v;},function(e){done();throw e;});
+}
+var dataEpoch=0;
+var dataChain=Promise.resolve();
+function fetchDataSerial(timeoutMs){
+  function run(){
+    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},timeoutMs||5000,'json');
+  }
+  dataChain=dataChain.then(run,run);
+  return dataChain;
+}
+function refreshData(){
+  var epoch=dataEpoch;
+  fetchDataSerial(5000).then(function(res){
+    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+    if(epoch===dataEpoch){applyData(res.body);}
+  }).catch(function(){}).then(function(){
+    setTimeout(refreshData,5000);
+  });
+}
+function formQuery(f){
+  var parts=[];var els=f.elements;
+  for(var i=0;i<els.length;i++){
+    var el=els[i];if(!el.name||el.disabled||el.type==='submit'){continue;}
+    parts.push(encodeURIComponent(el.name)+'='+encodeURIComponent(el.value));
+  }
+  return parts.join('&');
+}
+function submitForm(kind,form){
+  if(applyState[kind]==='en cours'){return;}
+  var action=form.getAttribute('action')||'/';
+  var q=formQuery(form);
+  var url=action+(q?('?'+q):'');
+  setApplyState(kind,'en cours');
+  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000,'json').then(function(res){
+    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+    var actionOk=!(res.body&&res.body.ok===false);
+    if(actionOk){
+      if(kind==='auto'){dirty.auto=false;}
+      else if(kind==='dn'){dirty.dn=false;}
+      else if(kind==='manual'){dirty.manual=false;}
+      else if(kind==='config'){dirty.cfg=false;}
+      else if(kind==='security'){dirty.security=false;}
+      // Toute requête /data lancée avant la commande est périmée.
+      dataEpoch++;
+      // Confirmation immédiate : l'état "appliqué" reste visible même si
+      // le rafraîchissement /data échoue juste après.
+      setApplyState(kind,'appliqué');
+    }else{
+      setApplyState(kind,'standby');
+    }
+    return fetchDataSerial(6000).then(function(dres){
+      if(!dres.resp.ok){return {actionOk:actionOk,d:null};}
+      return {actionOk:actionOk,d:dres.body};
+    },function(){
+      return {actionOk:actionOk,d:null};
+    });
+  }).then(function(r){
+    if(!r.d){return;}
+    var d=r.d;
+    var ok;
+    if(kind==='auto'){
+      ok=r.actionOk&&(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
+    }else if(kind==='dn'){
+      ok=r.actionOk&&(d.control_mode==='day_night'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
+    }else if(kind==='manual'){
+      ok=r.actionOk&&(d.control_mode==='manual'&&(!d.status||d.status.indexOf('Erreur')!==0));
+    }else if(kind==='stop'){
+      ok=r.actionOk&&(d.control_mode==='stop');
+    }else if(kind==='security'){
+      ok=r.actionOk&&(d.security_msg==='Paramètres de sécurité appliqués');
+    }else{
+      ok=r.actionOk&&(d.config_msg==='Configuration MPC appliquée');
+    }
+    setApplyState(kind,ok?'appliqué':'standby');
+    applyData(d);
+  }).catch(function(){
+    setApplyState(kind,'standby');
+  });
+}
+(function(){
+  for(var mi=0;mi<OP_MODES.length;mi++){
+    (function(m){
+      var r=document.getElementById('op_mode_'+m);
+      if(r){r.addEventListener('change',function(){if(r.checked){opModeTouched=true;showModePanel(m);}});}
+    })(OP_MODES[mi]);
+  }
+  var fa=document.getElementById('form-auto');
+  if(fa){fa.addEventListener('submit',function(e){e.preventDefault();submitForm('auto',fa);});}
+  var fdn=document.getElementById('form-day_night');
+  if(fdn){fdn.addEventListener('submit',function(e){e.preventDefault();submitForm('dn',fdn);});}
+  var fstop=document.getElementById('form-stop');
+  if(fstop){fstop.addEventListener('submit',function(e){e.preventDefault();submitForm('stop',fstop);});}
+  var fm=document.getElementById('form-manual');
+  if(fm){fm.addEventListener('submit',function(e){e.preventDefault();submitForm('manual',fm);});}
+  var fc=document.getElementById('form-config');
+  if(fc){fc.addEventListener('submit',function(e){e.preventDefault();submitForm('config',fc);});}
+  var fs=document.getElementById('form-security');
+  if(fs){fs.addEventListener('submit',function(e){e.preventDefault();submitForm('security',fs);});}
+  var tbm=document.getElementById('tab_btn_modes');
+  if(tbm){tbm.addEventListener('click',function(){showAdminTab('modes');});}
+  var tbs=document.getElementById('tab_btn_security');
+  if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
+  var fl=document.getElementById('form-login');
+  if(fl){
+    fl.addEventListener('submit',function(e){
+      e.preventDefault();
+      var inp=document.getElementById('login_password');
+      var msg=document.getElementById('login_msg');
+      if(!inp){return;}
+      if(msg){msg.textContent='Connexion...';}
+      fetchWithTimeout('/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'},6000,'json')
+        .then(function(out){
+          var r=out.resp;var j=out.body||{};
+          return {ok:(r.ok&&!!j.ok),error:j.error||''};
+        })
+        .then(function(res){
+          if(res.ok){
+            // Pas de rechargement complet : on récupère /data avec la nouvelle
+            // session et on affiche immédiatement l'interface admin (évite un
+            // second chargement de tous les assets sur l'ESP32).
+            dataEpoch++;
+            fetchDataSerial(6000).then(function(dres){
+              if(dres.resp.ok&&dres.body&&dres.body.is_admin){
+                isAdmin=true;updateAuthUI();applyData(dres.body);
+              }else{window.location.reload();}
+            },function(){window.location.reload();});
+          }
+          else{if(msg){msg.textContent=res.error||'Mot de passe incorrect';}inp.value='';}
+        }).catch(function(){if(msg){msg.textContent='Erreur de connexion';}});
+    });
+  }
+  var fp=document.getElementById('form-password');
+  if(fp){
+    fp.addEventListener('input',function(){if(applyState.password!=='en cours'){setApplyState('password','standby');}});
+    fp.addEventListener('submit',function(e){
+      e.preventDefault();
+      if(applyState.password==='en cours'){return;}
+      var inp=document.getElementById('new_password');
+      var msg=document.getElementById('password_msg');
+      if(!inp||!inp.value){if(msg){msg.textContent='Erreur : mot de passe vide';}return;}
+      setApplyState('password','en cours');
+      fetch('/password',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'new_password='+encodeURIComponent(inp.value),cache:'no-store',credentials:'same-origin'})
+        .then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:(r.ok&&!!j.ok),error:j.error||''};});})
+        .then(function(res){
+          if(res.ok){inp.value='';if(msg){msg.textContent='Mot de passe modifié';}setApplyState('password','appliqué');}
+          else{if(msg){msg.textContent=res.error||'Erreur';}setApplyState('password','standby');}
+        }).catch(function(){if(msg){msg.textContent='Erreur de connexion';}setApplyState('password','standby');});
+    });
+  }
+})();
+refreshData();
+
+var chartWindow=21600;
+var chartData=null;
+function xPos(age,left,pw,W){var a=age;if(a<-W){a=-W;}if(a>0){a=0;}return left+(a+W)/W*pw;}
+function chartSetup(id){
+  var cv=document.getElementById(id);if(!cv){return null;}
+  var ctx=cv.getContext('2d');var CW=cv.width;var CH=cv.height;
+  ctx.clearRect(0,0,CW,CH);ctx.fillStyle='#ffffff';ctx.fillRect(0,0,CW,CH);
+  ctx.font='12px sans-serif';
+  return {ctx:ctx,CW:CW,CH:CH};
+}
+function chartNoData(ctx,CW,CH){
+  ctx.fillStyle='#666';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('Pas encore de données (échantillonnage toutes les 30 s)',CW/2,CH/2);
+}
+function drawAxes(ctx,left,top,pw,ph,W){
+  ctx.strokeStyle='#e0e0e0';ctx.lineWidth=1;
+  for(var g=0;g<=4;g++){
+    var y=top+g*ph/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();
+  }
+  var wh=Math.round(W/3600);
+  var xl=[left,left+pw/3,left+2*pw/3,left+pw];
+  var xlab=['-'+wh+' h','-'+Math.round(wh*2/3)+' h','-'+Math.round(wh/3)+' h','- 0h'];
+  ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';
+  for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}
+  ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.beginPath();
+  ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);ctx.lineTo(left+pw,top);ctx.stroke();
+}
+function drawLegend(ctx,x,y,color,label){
+  ctx.fillStyle=color;ctx.fillRect(x,y-1,14,3);
+  ctx.fillStyle='#333';ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(label,x+18,y);
+  return x+30+ctx.measureText(label).width;
+}
+function drawLine(ctx,samples,idx,color,left,pw,W,yFn,step){
+  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+  var started=false;var prevY=0;
+  for(var i=0;i<samples.length;i++){
+    var v=samples[i][idx];if(v===null||v===undefined){started=false;continue;}
+    var x=xPos(samples[i][0],left,pw,W);var y=yFn(v);
+    if(!started){ctx.moveTo(x,y);started=true;}
+    else if(step){ctx.lineTo(x,prevY);ctx.lineTo(x,y);}
+    else{ctx.lineTo(x,y);}
+    prevY=y;
+  }
+  ctx.stroke();
+}
+function drawTempChart(){
+  var c=chartSetup('chart-temp');if(!c){return;}
+  var ctx=c.ctx,CW=c.CW,CH=c.CH;
+  if(!chartData||!chartData.samples||chartData.samples.length===0){chartNoData(ctx,CW,CH);return;}
+  var samples=chartData.samples;var W=chartWindow;
+  var left=68,right=20,top=32,bottom=34;
+  var pw=CW-left-right,ph=CH-top-bottom;
+  var tmin=null,tmax=null;
+  for(var i=0;i<samples.length;i++){
+    var vals=[samples[i][1],samples[i][2]];
+    for(var j=0;j<vals.length;j++){
+      var v=vals[j];
+      if(v!==null&&v!==undefined){if(tmin===null||v<tmin){tmin=v;}if(tmax===null||v>tmax){tmax=v;}}
+    }
+  }
+  if(tmin===null){tmin=-10;tmax=30;}else{tmin=Math.floor(tmin-1);tmax=Math.ceil(tmax+1);if(tmax-tmin<2){tmax=tmin+2;}}
+  function yTemp(v){return top+(tmax-v)/(tmax-tmin)*ph;}
+  drawAxes(ctx,left,top,pw,ph,W);
+  for(var g=0;g<=4;g++){
+    var y=top+g*ph/4;
+    var tv=tmax-g*(tmax-tmin)/4;
+    ctx.fillStyle='#333';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillText(tv.toFixed(1)+' °C',left-6,y);
+  }
+  drawLine(ctx,samples,1,'#1f77b4',left,pw,W,yTemp,false);
+  drawLine(ctx,samples,2,'#2ca02c',left,pw,W,yTemp,false);
+  var lx=left;var ly=14;
+  lx=drawLegend(ctx,lx,ly,'#1f77b4','Tint (intérieur)')+12;
+  drawLegend(ctx,lx,ly,'#2ca02c','Text (extérieur)');
+}
+function drawCmdChart(){
+  var c=chartSetup('chart-cmd');if(!c){return;}
+  var ctx=c.ctx,CW=c.CW,CH=c.CH;
+  if(!chartData||!chartData.samples||chartData.samples.length===0){chartNoData(ctx,CW,CH);return;}
+  var samples=chartData.samples;var W=chartWindow;
+  var left=68,right=72,top=32,bottom=34;
+  var pw=CW-left-right,ph=CH-top-bottom;
+  var twmin=null,twmax=null;
+  for(var i=0;i<samples.length;i++){
+    var v=samples[i][4];
+    if(v!==null&&v!==undefined){if(twmin===null||v<twmin){twmin=v;}if(twmax===null||v>twmax){twmax=v;}}
+  }
+  if(twmin===null){twmin=0;twmax=40;}else{twmin=Math.floor(twmin-1);twmax=Math.ceil(twmax+1);if(twmax-twmin<2){twmax=twmin+2;}}
+  function yCmd(v){return top+(100-v)/100*ph;}
+  function yTw(v){return top+(twmax-v)/(twmax-twmin)*ph;}
+  drawAxes(ctx,left,top,pw,ph,W);
+  for(var g=0;g<=4;g++){
+    var y=top+g*ph/4;
+    var cmdPct=100-g*25;
+    var tw=twmax-g*(twmax-twmin)/4;
+    ctx.fillStyle='#333';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillText(String(cmdPct)+' %',left-6,y);
+    ctx.textAlign='left';ctx.fillText(tw.toFixed(1)+' °C',left+pw+6,y);
+  }
+  drawLine(ctx,samples,3,'#d62728',left,pw,W,yCmd,true);
+  drawLine(ctx,samples,4,'#ff7f0e',left,pw,W,yTw,false);
+  var lx=left;var ly=14;
+  lx=drawLegend(ctx,lx,ly,'#d62728','Commande chaudière (%)')+12;
+  drawLegend(ctx,lx,ly,'#ff7f0e','Tchauffage (°C)');
+}
+function drawChart(){drawTempChart();drawCmdChart();}
+function refreshHistory(){
+  function nextPart(part,acc){
+    fetchWithTimeout('/history?p='+part,{cache:'no-store'},6000,'json').then(function(res){
+      if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
+      var d=res.body;
+      chartWindow=d.window||21600;
+      var ss=d.samples||[];for(var i=0;i<ss.length;i++){acc.samples.push(ss[i]);}
+      var parts=d.parts||1;
+      if(part+1<parts){setTimeout(function(){nextPart(part+1,acc);},80);}
+      else{chartData=acc;drawChart();setTimeout(refreshHistory,30000);}
+    }).catch(function(){setTimeout(refreshHistory,5000);});
+  }
+  nextPart(0,{samples:[]});
+}
+refreshHistory();
+
+</script>
 </body>
 </html>

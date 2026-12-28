@@ -14,9 +14,12 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `ers_tx.py` — émetteur ERS RMT GPIO5 (16 octets, ID `0x759F`, demi-bit
   825 µs), groupes de 3 trames espacées de 250 ms.
 - `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
-- `static/index.html`, `static/style.css`, `static/app.js` (+ `.gz`) — page
-  web statique `Frisquet-ERS-control` (remplie via `/data`), graphiques 6 h
-  températures et commande/Tchauffage, et section d'explications des paramètres.
+- `static/index.template.html`, `static/index.html`, `static/style.css`,
+  `static/app.js` (+ `.gz`) — page web statique `Frisquet-ERS-control` (remplie
+  via `/data`), graphiques 6 h températures et commande/Tchauffage, et section
+  d'explications des paramètres. `build_static.py` intègre le CSS et le JS dans
+  `index.html` pour que le chargement de la page n'ouvre qu'une seule
+  connexion TCP (les routes `/style.css` et `/app.js` restent disponibles).
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
   (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
 - `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
@@ -278,7 +281,10 @@ Routes d'authentification :
   l'état passe immédiatement à `appliqué` (même si le rafraîchissement `/data`
   qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app.js` et `style.css` sont servis en
   `Cache-Control: no-store` et référencés avec un numéro de version pour que
-  le navigateur charge immédiatement l'interface correspondant au firmware.
+  le navigateur charge immédiatement l'interface correspondant au firmware ;
+  la page `/` les intègre directement pour limiter les connexions simultanées
+  sur l'ESP32. La connexion admin met à jour l'interface sans rechargement
+  complet de la page (un seul chargement des assets).
   Côté ESP32, le serveur HTTP est un automate non bloquant multi-clients
   (jusqu'à 5 connexions persistantes `keep-alive`, envoi fragmenté par pas de
   256 octets avec lissage) : une requête lente ou abandonnée ne bloque jamais

@@ -49,6 +49,8 @@ sleep 2
 
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
+echo "Génération des assets statiques (HTML avec CSS/JS intégrés)..."
+python3 "$SCRIPT_DIR/build_static.py"
 echo "Compilation des modules en .mpy..."
 for mod in app control ers_tx; do
   "$MPY_CROSS" -O3 -X no-source-lines -s "$mod.py" \
