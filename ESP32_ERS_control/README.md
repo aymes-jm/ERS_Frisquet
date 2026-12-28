@@ -22,7 +22,7 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
   connexion TCP (les routes `/style.css` et `/app.js` restent disponibles).
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
 - Watchdog : `machine.WDT` est activé dans la boucle principale avec un délai
-  de 15 s ; la boucle est réarmée à chaque itération et l'ESP32 redémarre
+  de 20 s ; la boucle est réarmée à chaque itération et l'ESP32 redémarre
   automatiquement en cas de blocage (le mode et les paramètres persistés sont
   rechargés au démarrage).
   (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
@@ -252,8 +252,10 @@ de commande, 24 pas de retard) sont figés dans le code.
   l'uptime dès que le NTP est synchronisé, puis persistée dans `/boots.json`.
 - L'historique est exposé dans `/data` (`boot_log`) et affiché dans la carte
   **État** de la page web.
-- `machine.WDT` (15 s) réarme la boucle principale et redémarre l'ESP32 en cas
-  de blocage.
+- `machine.WDT` (20 s) réarme la boucle principale et redémarre l'ESP32 en cas
+  de blocage. Le ping MQTT est envoyé en mode non bloquant pour ne jamais
+  geler la boucle même quand le tampon lwIP est saturé par un client web lent
+  (smartphone/WAN).
 
 ## Page web et API
 
@@ -305,10 +307,10 @@ Routes d'authentification :
   polling standard n'inclut plus `mpc_params` (chargé uniquement en mode admin)
   pour alléger les réponses `/data`.
   Côté ESP32, le serveur HTTP est un automate non bloquant multi-clients
-  (jusqu'à 5 connexions persistantes `keep-alive`, envoi fragmenté par pas de
+  (jusqu'à 3 connexions persistantes `keep-alive`, envoi fragmenté par pas de
   256 octets avec lissage) : une requête lente ou abandonnée ne bloque jamais
   les autres ; une connexion sans progression est fermée après 5 s et une
-  connexion inactive après 120 s. Le JavaScript sérialise les requêtes `/data`
+  connexion inactive après 20 s. Le JavaScript sérialise les requêtes `/data`
   (une seule en cours), ignore les réponses périmées lancées avant une
   commande et n'envoie qu'une requête de confirmation après celle-ci. Le
   rafraîchissement périodique de `/data` est porté à 3 s pour limiter la

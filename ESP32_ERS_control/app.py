@@ -39,7 +39,7 @@ except ImportError:
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
 HTTP_PORT = 80
-WDT_TIMEOUT_MS = 15000      # watchdog matériel/logiciel de la tâche principale
+WDT_TIMEOUT_MS = 20000      # watchdog matériel/logiciel de la tâche principale
 
 # Capteurs d'environnement intérieur et extérieur sur le serveur MQTT
 MQTT_HOST = "192.168.1.7"
@@ -80,9 +80,9 @@ PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
 # Serveur HTTP non bloquant multi-clients (une seule tâche, aucun client ne
 # doit geler les autres ni la boucle principale).
-HTTP_MAX_CLIENTS = 4
+HTTP_MAX_CLIENTS = 3
 HTTP_READ_TIMEOUT_MS = 600
-HTTP_IDLE_TIMEOUT_MS = 120000
+HTTP_IDLE_TIMEOUT_MS = 20000
 HTTP_WRITE_STALL_MS = 5000
 HTTP_CHUNK = 256
 HTTP_TX_INTERVAL_MS = 30
@@ -528,6 +528,22 @@ def sync_ntp():
     except Exception as e:
         print("NTP ERR", e)
         return False
+
+
+def _mqtt_ping_nonblocking(client):
+    """Envoie PINGREQ sans jamais bloquer la boucle principale."""
+    try:
+        sock = getattr(client, "sock", None)
+        if sock is None:
+            return False
+        sock.setblocking(False)
+        written = sock.write(b"\xc0\x00")
+        return written == 2
+    except OSError as e:
+        err = e.args[0] if e.args else 0
+        if err == 11:  # EAGAIN
+            return False
+        raise
 
 
 def indoor_sensor_ok(now_ms):
@@ -3107,8 +3123,14 @@ def main():
                     raise OSError("WiFi down")
                 mqtt_client.check_msg()
                 if time.ticks_diff(time.ticks_ms(), next_mqtt_ping_ms) >= 0:
-                    mqtt_client.ping()
-                    next_mqtt_ping_ms = time.ticks_add(time.ticks_ms(), MQTT_PING_MS)
+                    if _mqtt_ping_nonblocking(mqtt_client):
+                        next_mqtt_ping_ms = time.ticks_add(
+                            time.ticks_ms(), MQTT_PING_MS)
+                    else:
+                        # Réessaie dans 1 s sans bloquer si le tampon lwIP
+                        # est temporairement plein (client web lent/WAN).
+                        next_mqtt_ping_ms = time.ticks_add(
+                            time.ticks_ms(), 1000)
             except Exception as e:
                 print("MQTT LOST", e)
                 try:
