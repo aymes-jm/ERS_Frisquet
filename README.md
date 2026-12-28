@@ -9,7 +9,7 @@
 - [`ESP8286/`](ESP8286/) — test BMP280 (I2C GPIO4=SDA, GPIO5=SCL) sous MicroPython avec script d'installation du firmware ESP8266.
 - [`ESP8266_BME280_sensor/`](ESP8266_BME280_sensor/) — capteur BME280 sur D1 mini (ESP8266) : page web `BME280-Sensor`, nom réseau `sensor` modifiable, mesures actualisées toutes les 2 s.
 - [`ESP32/`](ESP32/) — portage MicroPython complet sur ESP32 (capteur d'environnement via MQTT, web, mDNS, NTP, émetteur ERS GPIO5).
-- [`ESP32_ERS_control/`](ESP32_ERS_control/) — firmware ESP32 « Frisquet-ERS-control » avec régulation MPC embarquée, repli capteurs et monitoring 6 h.
+- [`ESP32_ERS_control/`](ESP32_ERS_control/) — firmware ESP32 « Frisquet-ERS-control » avec régulation MPC embarquée, repli capteurs et monitoring 3 h.
 - [`control_simulation/`](control_simulation/) — simulation Python de la loi de commande MPC (modèle thermique, scénarios, GUI Tkinter).
 - [`pc_monitor/`](pc_monitor/) — moniteur PC (SDR HackRF + MQTT, base SQLite) et identification des constantes de temps chauffage/extérieur.
 

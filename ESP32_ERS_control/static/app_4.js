@@ -96,7 +96,7 @@ function refreshHistory(){
     }).then(function(res){
       if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
       var d=res.body;
-      chartWindow=d.window||21600;
+      chartWindow=d.window||10800;
       var ss=d.samples||[];for(var i=0;i<ss.length;i++){acc.samples.push(ss[i]);}
       var parts=d.parts||1;
       if(part+1<parts){setTimeout(function(){nextPart(part+1,acc);},80);}

@@ -7,7 +7,7 @@
 # - Repli : perte Text -> modèle Tint seul ; perte Tint -> HORS GEL 0 %
 # - Mode manuel débrayable, avec commande ECO/CONFORT/HORS GEL et auto-repeat
 # - Commande logique toutes les 10 min = 2 groupes de 3 trames ERS à +30 s
-# - Serveur web "Frisquet-ERS-control" : pilotage + monitoring 6 h
+# - Serveur web "Frisquet-ERS-control" : pilotage + monitoring 3 h
 # - LED GPIO22 active LOW 200 ms, WiFi DOMOTIC, NTP, MQTT, mDNS
 
 from machine import Pin
@@ -58,8 +58,8 @@ MQTT_KEEPALIVE = 60
 MQTT_RECONNECT_MS = 5000
 MQTT_PING_MS = 20000
 
-# Historique graphique : 6 heures, un échantillon toutes les 30 s
-HISTORY_WINDOW_MS = 6 * 3600 * 1000
+# Historique graphique : 3 heures, un échantillon toutes les 30 s
+HISTORY_WINDOW_MS = 3 * 3600 * 1000
 HISTORY_SAMPLE_MS = 30000
 HISTORY_MAX_SAMPLES = HISTORY_WINDOW_MS // HISTORY_SAMPLE_MS + 2
 HISTORY_CHUNK = 120
@@ -268,7 +268,7 @@ active_cmd_mode = None
 last_auto_pct = None
 last_auto_model = None
 
-# Historique circulaire 6 h (30 s) : Tint, Text, commande %, Tchauffage
+# Historique circulaire 3 h (30 s) : Tint, Text, commande %, Tchauffage
 # (alloué après l'initialisation WiFi pour préserver la mémoire du driver)
 history_t = None
 history_in = None

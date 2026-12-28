@@ -137,7 +137,7 @@
 })();
 refreshData();
 
-var chartWindow=21600;
+var chartWindow=10800;
 var chartData=null;
 function xPos(age,left,pw,W){var a=age;if(a<-W){a=-W;}if(a>0){a=0;}return left+(a+W)/W*pw;}
 function chartSetup(id){
