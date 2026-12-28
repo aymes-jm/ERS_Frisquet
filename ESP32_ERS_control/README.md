@@ -14,21 +14,28 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `ers_tx.py` — émetteur ERS RMT GPIO5 (16 octets, ID `0x759F`, demi-bit
   825 µs), groupes de 3 trames espacées de 250 ms.
 - `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
-- `static/index.template.html`, `static/index.html`, `static/style.css`,
-  `static/app.js` (+ `.gz`) — page web statique `Frisquet-ERS-control` (remplie
-  via `/data`), graphiques 6 h températures et commande/Tchauffage, et section
-  d'explications des paramètres. `build_static.py` intègre le CSS et le JS dans
-  `index.html` pour que le chargement de la page n'ouvre qu'une seule
-  connexion TCP (les routes `/style.css` et `/app.js` restent disponibles).
+- `static/index.template.html`, `static/index.html`, `static/aide.html`,
+  `static/style.css`, `static/app.js` et `static/app_0.js` … `static/app_4.js`
+  (+ `.gz`) — page web statique `Frisquet-ERS-control` (remplie via `/data`),
+  graphiques 6 h températures et commande/Tchauffage ; les explications des
+  paramètres sont servies séparément par `/aide`. `build_static.py` génère la
+  page principale allégée et découpe le JavaScript en petits fichiers
+  séquentiels pour que chaque réponse HTTP reste petite (les routes `/style.css`
+  et `/app.js` restent disponibles en repli).
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
+  (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
+- `build_strings.py` — prépare la compilation de `app.py` pour l'ESP32 : les
+  chaînes de message peu fréquentes sont externalisées dans `/strings.bin`
+  (lues à la demande par `_S(index)`) afin de réduire le tas GC occupé par les
+  objets chaîne et d'éviter que MicroPython n'étende son tas aux dépens de
+  l'IDF/WiFi. Le code source `app.py` reste lisible et modifiable.
 - Watchdog : `machine.WDT` est activé dans la boucle principale avec un délai
   de 20 s ; la boucle est réarmée à chaque itération et l'ESP32 redémarre
   automatiquement en cas de blocage (le mode et les paramètres persistés sont
   rechargés au démarrage).
-  (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
 - `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
-  `app.py`, `control.py`, `ers_tx.py` et copie des fichiers
-  (`config.json` par défaut est créé à l'exécution).
+  `app.py`, `control.py`, `ers_tx.py` et copie des fichiers (`config.json` par
+  défaut est créé à l'exécution).
 
 ## Matériel et réseau
 
@@ -256,6 +263,16 @@ de commande, 24 pas de retard) sont figés dans le code.
   de blocage. Le ping MQTT est envoyé en mode non bloquant pour ne jamais
   geler la boucle même quand le tampon lwIP est saturé par un client web lent
   (smartphone/WAN).
+- La mémoire interne de l'ESP32 est très serrée : le tas MicroPython peut
+  s'étendre automatiquement en prenant sur le tas IDF utilisé par WiFi/lwIP.
+  Pour éviter cette saturation sous charge web, les réponses `/data` et
+  `/history` sont générées et envoyées en petits fragments (`Transfer-Encoding:
+  chunked`, sans grosse chaîne JSON temporaire), `save_config()` écrit le JSON
+  par fragments, les chaînes de message peu fréquentes sont externalisées dans
+  `/strings.bin` (via `build_strings.py`), les requêtes web sont entourées de
+  `gc.collect()`, et l'émetteur ERS réutilise des entiers de durée en cache
+  ainsi qu'une seule liste de pulses à la fois au lieu de précalculer les trois
+  trames.
 
 ## Page web et API
 
@@ -298,27 +315,35 @@ Routes d'authentification :
   page) avec un délai maximal côté navigateur (corps de réponse compris) pour
   ne jamais rester bloqué en `en cours`. Dès que le serveur accepte l'action,
   l'état passe immédiatement à `appliqué` (même si le rafraîchissement `/data`
-  qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app.js` et `style.css` sont servis en
-  `Cache-Control: no-store` et référencés avec un numéro de version pour que
+  qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app_0.js` … `app_4.js`, `style.css` et `aide.html` sont servis
+  en `Cache-Control: no-store` et référencés avec un numéro de version pour que
   le navigateur charge immédiatement l'interface correspondant au firmware ;
-  la page `/` les intègre directement pour limiter les connexions simultanées
-  sur l'ESP32. La connexion et la déconnexion admin mettent à jour l'interface
+  la page `/` reste un squelette HTML léger et les explications sont sur
+  `/aide`. La connexion et la déconnexion admin mettent à jour l'interface
   sans rechargement complet de la page (un seul chargement des assets), et le
   polling standard n'inclut plus `mpc_params` (chargé uniquement en mode admin)
   pour alléger les réponses `/data`.
-  Côté ESP32, le serveur HTTP est un automate non bloquant multi-clients
-  (jusqu'à 3 connexions persistantes `keep-alive`, envoi fragmenté par pas de
-  256 octets avec lissage) : une requête lente ou abandonnée ne bloque jamais
-  les autres ; une connexion sans progression est fermée après 5 s et une
-  connexion inactive après 20 s. Le JavaScript sérialise les requêtes `/data`
-  (une seule en cours), ignore les réponses périmées lancées avant une
-  commande et n'envoie qu'une requête de confirmation après celle-ci. Le
-  rafraîchissement périodique de `/data` est porté à 3 s pour limiter la
-  pression mémoire lwIP de l'ESP32 (tas système fragmenté), tout en
-  conservant la confirmation immédiate après une commande. L'émission ERS
-  (~0,8 s) reste synchrone dans la boucle principale pour garder la précision
-  des trames RMT ; le polling espacé et la sérialisation des requêtes évitent
-  qu'elle ne bloque le rafraîchissement.
+  Côté ESP32, le serveur HTTP est un **automate non bloquant** à 2 connexions
+  maximum, avec une seule émission de réponse à la fois : lecture, écriture
+  non bloquante par fragments (fichiers statiques par blocs de 512 octets,
+  JSON en `chunked` par blocs de ~300 octets) et attente du FIN client se font
+  par petits pas dans la boucle principale, sans jamais la bloquer. Les délais
+  sont bornés (`HTTP_READ_TIMEOUT_MS` 0,8 s, `HTTP_RESPONSE_MAX_MS` 10 s,
+  `HTTP_WRITE_STALL_MS` 2 s, `HTTP_LINGER_MS` 4 s) ; après une réponse
+  `Connection: close`, l'ESP32 attend le FIN du client (fermeture passive)
+  pour éviter les `TIME_WAIT` lwIP et laisser un client WAN lent terminer sa
+  lecture. Un `gc.collect()` est fait avant et après la préparation de chaque
+  requête ; `/data` et `/history` sont construits en flux, sans grosse
+  allocation temporaire, et `save_config()` écrit le JSON par fragments pour
+  ne pas déclencher d'extension du tas MicroPython vers le tas IDF. Le
+  JavaScript sérialise les requêtes `/data` (une seule en cours), ignore les
+  réponses périmées lancées avant une commande et n'envoie qu'une requête de
+  confirmation après celle-ci. Le rafraîchissement périodique de `/data` est
+  à 3 s pour limiter la pression mémoire, tout en conservant la confirmation
+  immédiate après une commande. L'émission ERS (~0,8 s) reste synchrone dans
+  la boucle principale pour garder la précision des trames RMT ; le polling
+  espacé et la sérialisation des requêtes évitent qu'elle ne bloque le
+  rafraîchissement.
 - `/auto?consigne=18.0&max_cmd=100&mode=0|3|4` : active le mode Régulation
   (MPC consigne unique) et choisit le mode de commande ERS (ECO par défaut) —
   admin requis.
@@ -354,7 +379,8 @@ Routes d'authentification :
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
   à 0 %.
-- `/style.css`, `/app.js` (et `.gz`) : ressources statiques compressées.
+- `/style.css`, `/app.js`, `/app_0.js` … `/app_4.js`, `/aide` (et `.gz`) :
+  ressources statiques compressées.
 
 ## Flash
 
@@ -362,10 +388,12 @@ Routes d'authentification :
 ./ESP32_ERS_control/flash_micropython.sh /dev/ttyUSB0
 ```
 
-Le script efface la flash, flashe MicroPython v1.29.0, compile `app.py`,
-`control.py` et `ers_tx.py` en `.mpy` avec `mpy-cross` (`-O3
--X no-source-lines`, requis pour la RAM de l'ESP32), puis copie les `.mpy`,
-`main.py`, `wifi_boot.py`, `umqtt/` et `static/`.
+Le script efface la flash, flashe MicroPython v1.29.0, génère les assets
+statiques et `/strings.bin` (`build_static.py`, `build_strings.py`), compile
+`app.py` (préparé par `build_strings.py`), `control.py` et `ers_tx.py` en
+`.mpy` avec `mpy-cross` (`-O3 -X no-source-lines`, requis pour la RAM de
+l'ESP32), puis copie les `.mpy`, `strings.bin`, `main.py`, `wifi_boot.py`,
+`umqtt/` et tous les assets générés dans `static/`.
 
 ## Tests hors matériel
 

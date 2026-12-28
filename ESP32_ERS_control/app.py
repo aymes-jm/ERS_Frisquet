@@ -78,14 +78,16 @@ SESSION_TTL_MS = 12 * 3600 * 1000
 MAX_SESSIONS = 4
 PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
-# Serveur HTTP non bloquant multi-clients (une seule tâche, aucun client ne
-# doit geler les autres ni la boucle principale).
-HTTP_MAX_CLIENTS = 3
-HTTP_READ_TIMEOUT_MS = 600
-HTTP_IDLE_TIMEOUT_MS = 20000
-HTTP_WRITE_STALL_MS = 5000
-HTTP_CHUNK = 256
-HTTP_TX_INTERVAL_MS = 30
+# Serveur HTTP non bloquant à petit nombre de connexions (2 max) et un seul
+# émetteur de réponse à la fois : les tampons lwIP restent bornés même avec
+# un client WAN lent, sans jamais bloquer la boucle principale ni le WDT.
+HTTP_MAX_CLIENTS = 2
+HTTP_READ_TIMEOUT_MS = 800
+HTTP_RESPONSE_MAX_MS = 10000
+HTTP_WRITE_STALL_MS = 2000
+HTTP_LINGER_MS = 4000
+HTTP_CHUNK = 512
+HTTP_STREAM_CHUNK = 300
 HTTP_MAX_HEAD = 8192
 HTTP_MAX_BODY = 4096
 
@@ -314,7 +316,7 @@ def _json_number(obj, keys):
 
 
 def parse_sensor_payload(payload):
-    """Extrait (temp, hum, press) d'un payload JSON Tasmota (BME280/BMP280)."""
+    "Extrait (temp, hum, press) d'un payload JSON Tasmota (BME280/BMP280)."
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8", "replace")
     try:
@@ -339,7 +341,7 @@ def parse_sensor_payload(payload):
 
 
 def parse_outdoor_payload(payload):
-    """Extrait température/humidité/vent du payload Tasmota de tele/WIND/SENSOR."""
+    'Extrait température/humidité/vent du payload Tasmota de tele/WIND/SENSOR.'
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8", "replace")
     try:
@@ -531,7 +533,7 @@ def sync_ntp():
 
 
 def _mqtt_ping_nonblocking(client):
-    """Envoie PINGREQ sans jamais bloquer la boucle principale."""
+    'Envoie PINGREQ sans jamais bloquer la boucle principale.'
     try:
         sock = getattr(client, "sock", None)
         if sock is None:
@@ -600,7 +602,7 @@ def record_history_sample(now_ms):
 
 
 def estimate_text_slope_c_per_h(now_ms, window_ms):
-    """Pente linéaire de Text (°C/h) sur les mesures de l'historique récent."""
+    "Pente linéaire de Text (°C/h) sur les mesures de l'historique récent."
     if history_t is None or history_out is None or history_count < 3:
         return 0.0
     start = (history_head - history_count) % HISTORY_MAX_SAMPLES
@@ -886,7 +888,7 @@ def _estim_json():
 
 
 def init_runtime():
-    """Charge le MPC et alloue l'historique après l'init WiFi."""
+    "Charge le MPC et alloue l'historique après l'init WiFi."
     global MPCController, mpc, history_t, history_in, history_out
     global history_cmd, history_tw, history_head, history_count
     if MPCController is None:
@@ -907,7 +909,7 @@ def init_runtime():
 
 
 def reset_mpc_runtime():
-    """Réinitialise l'observateur MPC et la ligne de retard d'eau."""
+    "Réinitialise l'observateur MPC et la ligne de retard d'eau."
     global mpc_status
     if mpc is None:
         return
@@ -1150,50 +1152,80 @@ def current_day_night():
 
 
 def save_config():
-    modes_cfg = {}
-    for m in AUTO_MODES:
-        src = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
-        if not isinstance(src, dict):
-            src = _new_mode_defaults()
-        mcfg = {}
-        for field in MODE_MPC_FIELD_DEFS:
-            name = field[0]
-            try:
-                mcfg[name] = float(src.get(name, field[3]))
-            except Exception:
-                mcfg[name] = float(field[3])
-        modes_cfg[MODE_KEYS[m]] = mcfg
-    cfg = {
-        "control_mode": control_mode,
-        "web_password": web_password,
-        "auto_mode": int(auto_mode),
-        "auto_setpoint_c": float(auto_setpoint_c),
-        "max_cmd_pct": int(max_cmd_pct),
-        "manual_mode": int(manual_mode),
-        "manual_setpoint": int(manual_setpoint),
-        "has_manual_command": bool(has_manual_command),
-        "dn_day_setpoint": float(dn_day_setpoint_c),
-        "dn_night_setpoint": float(dn_night_setpoint_c),
-        "dn_day_start": _fmt_hm(dn_day_start_min),
-        "dn_night_start": _fmt_hm(dn_night_start_min),
-        "dn_transition_h": float(dn_transition_h),
-        "dn_steps": int(dn_steps),
-        "web_watchdog_enabled": int(1 if web_watchdog_enabled else 0),
-        "web_watchdog_hours": float(web_watchdog_hours),
-        "temp_stop_enabled": int(1 if temp_stop_enabled else 0),
-        "temp_stop_c": float(temp_stop_c),
-        "mpc": _mpc_values_from_current(),
-        "mpc_modes": modes_cfg,
-    }
-    hyst = _get_extra_params()
-    for k in hyst:
-        cfg[k] = hyst[k]
+    # Écriture incrémentale : évite de construire simultanément les dicts et
+    # la grosse chaîne JSON complète, ce qui pouvait déclencher une extension
+    # du tas MicroPython vers le tas IDF (WiFi/lwIP) sur un tas fragmenté.
     try:
         with open(CONFIG_PATH, "w") as fh:
-            fh.write(json.dumps(cfg))
+            w = fh.write
+            w('{"control_mode":')
+            w(_json_str(control_mode))
+            w(',"web_password":')
+            w(_json_str(web_password))
+            w(',"auto_mode":%d' % int(auto_mode))
+            w(',"auto_setpoint_c":%s' % str(float(auto_setpoint_c)))
+            w(',"max_cmd_pct":%d' % int(max_cmd_pct))
+            w(',"manual_mode":%d' % int(manual_mode))
+            w(',"manual_setpoint":%d' % int(manual_setpoint))
+            w(',"has_manual_command":')
+            w("true" if has_manual_command else "false")
+            w(',"dn_day_setpoint":%s' % str(float(dn_day_setpoint_c)))
+            w(',"dn_night_setpoint":%s' % str(float(dn_night_setpoint_c)))
+            w(',"dn_day_start":')
+            w(_json_str(_fmt_hm(dn_day_start_min)))
+            w(',"dn_night_start":')
+            w(_json_str(_fmt_hm(dn_night_start_min)))
+            w(',"dn_transition_h":%s' % str(float(dn_transition_h)))
+            w(',"dn_steps":%d' % int(dn_steps))
+            w(',"web_watchdog_enabled":%d' % int(1 if web_watchdog_enabled else 0))
+            w(',"web_watchdog_hours":%s' % str(float(web_watchdog_hours)))
+            w(',"temp_stop_enabled":%d' % int(1 if temp_stop_enabled else 0))
+            w(',"temp_stop_c":%s' % str(float(temp_stop_c)))
+            w(',"mpc":{')
+            first = True
+            for field in MPC_FIELD_DEFS:
+                name = field[0]
+                if not first:
+                    w(",")
+                first = False
+                if field[2]:
+                    w('"%s":%d' % (name, int(getattr(mpc, name))))
+                else:
+                    w('"%s":%s' % (name, str(float(getattr(mpc, name)))))
+            w('},"mpc_modes":{')
+            first = True
+            for m in AUTO_MODES:
+                if not first:
+                    w(",")
+                first = False
+                src = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
+                if not isinstance(src, dict):
+                    src = _new_mode_defaults()
+                w('"%s":{' % MODE_KEYS[m])
+                firstf = True
+                for field in MODE_MPC_FIELD_DEFS:
+                    name = field[0]
+                    if not firstf:
+                        w(",")
+                    firstf = False
+                    try:
+                        val = float(src.get(name, field[3]))
+                    except Exception:
+                        val = float(field[3])
+                    w('"%s":%s' % (name, str(val)))
+                w("}")
+            w("}")
+            hyst = _get_extra_params()
+            for field in EXTRA_FIELD_DEFS:
+                name = field[0]
+                val = hyst[name]
+                if field[2]:
+                    w(',"%s":%d' % (name, int(val)))
+                else:
+                    w(',"%s":%s' % (name, str(float(val))))
+            w("}")
     except Exception as e:
         print("CONFIG SAVE ERR", e)
-
 
 def load_config():
     global control_mode, auto_mode, auto_setpoint_c, max_cmd_pct, manual_mode
@@ -1462,18 +1494,22 @@ def _json_str(value):
     return '"' + s + '"'
 
 
-def _mpc_params_json():
-    parts = []
+def _mpc_params_stream():
+    yield "{"
+    first = True
     for field in MPC_FIELD_DEFS:
         name = field[0]
+        if not first:
+            yield ","
+        first = False
         if field[2]:
-            parts.append('"%s":%d' % (name, int(getattr(mpc, name))))
+            yield '"%s":%d' % (name, int(getattr(mpc, name)))
         else:
-            parts.append('"%s":%s' % (name, str(float(getattr(mpc, name)))))
+            yield '"%s":%s' % (name, str(float(getattr(mpc, name))))
     # Compatibilité : valeurs du mode auto actif sans suffixe.
     for field in MODE_MPC_FIELD_DEFS:
         name = field[0]
-        parts.append('"%s":%s' % (name, str(float(getattr(mpc, name)))))
+        yield ',"%s":%s' % (name, str(float(getattr(mpc, name))))
     for m in AUTO_MODES:
         suffix = MODE_KEYS[m]
         mv = mpc_mode_params.get(m) if isinstance(mpc_mode_params, dict) else None
@@ -1485,23 +1521,22 @@ def _mpc_params_json():
                     val = float(mv[name])
                 except Exception:
                     pass
-            parts.append('"%s_%s":%s' % (name, suffix, str(float(val))))
+            yield ',"%s_%s":%s' % (name, suffix, str(float(val)))
     hyst = _get_extra_params()
     for field in EXTRA_FIELD_DEFS:
         name = field[0]
         val = hyst[name]
         if field[2]:
-            parts.append('"%s":%d' % (name, int(val)))
+            yield ',"%s":%d' % (name, int(val))
         else:
-            parts.append('"%s":%s' % (name, str(float(val))))
-    parts.append('"dn_day_setpoint":%s' % str(float(dn_day_setpoint_c)))
-    parts.append('"dn_night_setpoint":%s' % str(float(dn_night_setpoint_c)))
-    parts.append('"dn_day_start":%s' % _json_str(_fmt_hm(dn_day_start_min)))
-    parts.append('"dn_night_start":%s' % _json_str(_fmt_hm(dn_night_start_min)))
-    parts.append('"dn_transition_h":%s' % str(float(dn_transition_h)))
-    parts.append('"dn_steps":%d' % int(dn_steps))
-    return "{" + ",".join(parts) + "}"
-
+            yield ',"%s":%s' % (name, str(float(val)))
+    yield ',"dn_day_setpoint":%s' % str(float(dn_day_setpoint_c))
+    yield ',"dn_night_setpoint":%s' % str(float(dn_night_setpoint_c))
+    yield ',"dn_day_start":%s' % _json_str(_fmt_hm(dn_day_start_min))
+    yield ',"dn_night_start":%s' % _json_str(_fmt_hm(dn_night_start_min))
+    yield ',"dn_transition_h":%s' % str(float(dn_transition_h))
+    yield ',"dn_steps":%d' % int(dn_steps)
+    yield "}"
 
 def _read_reset_cause():
     try:
@@ -1606,29 +1641,30 @@ def _utc_str_from_epoch(epoch_s):
         return None
 
 
-def _boot_log_json():
-    parts = []
+def _boot_log_stream():
+    yield "["
+    first = True
     for item in boot_log:
+        if not first:
+            yield ","
+        first = False
         code = str(item[0]) if item and len(item) > 0 else "UNKNOWN"
         ts = _utc_str_from_epoch(item[1]) if item and len(item) > 1 else None
-        parts.append('{"cause":%s,"time":%s}' % (
-            _json_str(code), "null" if ts is None else _json_str(ts)))
-    return "[" + ",".join(parts) + "]"
+        yield '{"cause":%s,"time":%s}' % (
+            _json_str(code), "null" if ts is None else _json_str(ts))
+    yield "]"
 
-
-def build_data_json(is_admin=False, full=False):
+def stream_data_json(is_admin=False, full=False):
     now_ms = time.ticks_ms()
     err = "Aucune" if last_error is None else last_error
     indoor_ok = indoor_sensor_ok(now_ms)
     outdoor_ok = outdoor_sensor_ok(now_ms)
     if active_cmd_pct is None:
         active_cmd_s = "null"
-    else:
-        active_cmd_s = str(int(active_cmd_pct))
-    if active_cmd_pct is None:
         active_tw_s = "null"
         active_tw_theory_s = "null"
     else:
+        active_cmd_s = str(int(active_cmd_pct))
         tw = mpc.water_from_pct(active_cmd_pct, last_temp)
         active_tw_s = "null" if tw is None else "%.2f" % tw
         tw_th = (float(active_cmd_pct) + mpc.water_offset_c) / mpc.water_gain
@@ -1647,7 +1683,6 @@ def build_data_json(is_admin=False, full=False):
         circulator_s = "true"
     else:
         circulator_s = "false"
-    mpc_params_s = _mpc_params_json() if (is_admin and full) else "null"
     dn_sp, dn_phase = current_day_night()
     if control_mode == "auto":
         eff_sp_s = "%.2f" % float(auto_setpoint_c)
@@ -1655,67 +1690,133 @@ def build_data_json(is_admin=False, full=False):
         eff_sp_s = "%.2f" % dn_sp
     else:
         eff_sp_s = "null"
-    return (
-        '{"utc":%s,"valid_count":%d,"last_read_utc":%s,'
-        '"int_temp":%s,"int_hum":%s,"int_press":%s,'
-        '"ext_temp":%s,"ext_unit":%s,"ext_hum":%s,'
-        '"wind_act":%s,"wind_avg":%s,"wind_max":%s,'
-        '"wind_unit":%s,"wind_dir":%s,"ext_last_utc":%s,'
-        '"err":%s,"status":%s,"elapsed":%s,'
-        '"control_mode":%s,"auto_mode":%d,"auto_setpoint":%.2f,"max_cmd":%d,'
-        '"manual_mode":%d,"manual_setpoint":%d,'
-        '"dn_day_setpoint":%.2f,"dn_night_setpoint":%.2f,'
-        '"dn_day_start":%s,"dn_night_start":%s,'
-        '"dn_transition_h":%.2f,"dn_steps":%d,'
-        '"dn_current_setpoint":%.2f,"dn_phase":%s,"effective_setpoint":%s,'
-        '"mpc_status":%s,"mpc_model":%s,"mpc_last":%s,'
-        '"indoor_ok":%s,"outdoor_ok":%s,'
-        '"active_cmd":%s,"active_tw":%s,"active_tw_theory":%s,"circulator_on":%s,"text_trend_c_per_h":%.4f,"next_cmd":%s,'
-        '"config_msg":%s,"auto_msg":%s,'
-        '"boot_log":%s,'
-        '"web_watchdog_enabled":%d,"web_watchdog_hours":%.2f,'
-        '"temp_stop_enabled":%d,"temp_stop_c":%.1f,'
-        '"security_msg":%s,"safety_status":%s,'
-        '"mpc_params":%s,'
-        '"last_sent_setpoint":%d,"last_sent_mode":%d,"is_admin":%s,'
-        '"estim":%s}'
-        % (_json_str(utc_now_str()), valid_count,
-           _json_str(last_read_utc),
-           _json_str(_fmt2(last_temp)), _json_str(_fmt2(last_hum)),
-           _json_str(_fmt2(last_press)),
-           _json_str(_fmt2(ext_temp)),
-           _json_str(_temp_unit_text(ext_temp_unit)),
-           _json_str(_fmt2(ext_hum)),
-           _json_str(_fmt2(wind_speed_act)),
-           _json_str(_fmt2(wind_speed_avg)),
-           _json_str(_fmt2(wind_speed_max)),
-           _json_str(wind_speed_unit or ""), _json_str(_wind_dir_text()),
-           _json_str(ext_last_read_utc), _json_str(err),
-           _json_str(_status_text()), _json_str(_elapsed_text()),
-           _json_str(control_mode), int(auto_mode),
-           float(auto_setpoint_c), int(max_cmd_pct),
-           int(manual_mode), int(manual_setpoint),
-           float(dn_day_setpoint_c), float(dn_night_setpoint_c),
-           _json_str(_fmt_hm(dn_day_start_min)),
-           _json_str(_fmt_hm(dn_night_start_min)),
-           float(dn_transition_h), int(dn_steps),
-           dn_sp, _json_str(dn_phase), eff_sp_s,
-           _json_str(mpc_status), _json_str(_model_text(model)),
-           mpc_last_s, indoor_s, outdoor_s,
-           active_cmd_s, active_tw_s, active_tw_theory_s, circulator_s,
-           float(last_text_slope_c_per_h),
-           _json_str(_next_cmd_text(now_ms)),
-           _json_str(config_msg), _json_str(auto_msg),
-           _boot_log_json(),
-           int(1 if web_watchdog_enabled else 0), float(web_watchdog_hours),
-           int(1 if temp_stop_enabled else 0), float(temp_stop_c),
-           _json_str(security_msg), _json_str(safety_status),
-           mpc_params_s,
-           last_sent_setpoint, last_sent_mode, admin_s, _estim_json())
-    )
+    # Génère le JSON par petits fragments : aucune grosse chaîne temporaire
+    # n'est allouée, ce qui évite de déclencher l'extension du tas Python
+    # vers le tas IDF (WiFi/lwIP) sur un tas GC fragmenté.
+    yield '{"utc":'
+    yield _json_str(utc_now_str())
+    yield ',"valid_count":'
+    yield str(valid_count)
+    yield ',"last_read_utc":'
+    yield _json_str(last_read_utc)
+    yield ',"int_temp":'
+    yield _json_str(_fmt2(last_temp))
+    yield ',"int_hum":'
+    yield _json_str(_fmt2(last_hum))
+    yield ',"int_press":'
+    yield _json_str(_fmt2(last_press))
+    yield ',"ext_temp":'
+    yield _json_str(_fmt2(ext_temp))
+    yield ',"ext_unit":'
+    yield _json_str(_temp_unit_text(ext_temp_unit))
+    yield ',"ext_hum":'
+    yield _json_str(_fmt2(ext_hum))
+    yield ',"wind_act":'
+    yield _json_str(_fmt2(wind_speed_act))
+    yield ',"wind_avg":'
+    yield _json_str(_fmt2(wind_speed_avg))
+    yield ',"wind_max":'
+    yield _json_str(_fmt2(wind_speed_max))
+    yield ',"wind_unit":'
+    yield _json_str(wind_speed_unit or "")
+    yield ',"wind_dir":'
+    yield _json_str(_wind_dir_text())
+    yield ',"ext_last_utc":'
+    yield _json_str(ext_last_read_utc)
+    yield ',"err":'
+    yield _json_str(err)
+    yield ',"status":'
+    yield _json_str(_status_text())
+    yield ',"elapsed":'
+    yield _json_str(_elapsed_text())
+    yield ',"control_mode":'
+    yield _json_str(control_mode)
+    yield ',"auto_mode":'
+    yield str(int(auto_mode))
+    yield ',"auto_setpoint":'
+    yield "%.2f" % float(auto_setpoint_c)
+    yield ',"max_cmd":'
+    yield str(int(max_cmd_pct))
+    yield ',"manual_mode":'
+    yield str(int(manual_mode))
+    yield ',"manual_setpoint":'
+    yield str(int(manual_setpoint))
+    yield ',"dn_day_setpoint":'
+    yield "%.2f" % float(dn_day_setpoint_c)
+    yield ',"dn_night_setpoint":'
+    yield "%.2f" % float(dn_night_setpoint_c)
+    yield ',"dn_day_start":'
+    yield _json_str(_fmt_hm(dn_day_start_min))
+    yield ',"dn_night_start":'
+    yield _json_str(_fmt_hm(dn_night_start_min))
+    yield ',"dn_transition_h":'
+    yield "%.2f" % float(dn_transition_h)
+    yield ',"dn_steps":'
+    yield str(int(dn_steps))
+    yield ',"dn_current_setpoint":'
+    yield "%.2f" % dn_sp
+    yield ',"dn_phase":'
+    yield _json_str(dn_phase)
+    yield ',"effective_setpoint":'
+    yield eff_sp_s
+    yield ',"mpc_status":'
+    yield _json_str(mpc_status)
+    yield ',"mpc_model":'
+    yield _json_str(_model_text(model))
+    yield ',"mpc_last":'
+    yield mpc_last_s
+    yield ',"indoor_ok":'
+    yield indoor_s
+    yield ',"outdoor_ok":'
+    yield outdoor_s
+    yield ',"active_cmd":'
+    yield active_cmd_s
+    yield ',"active_tw":'
+    yield active_tw_s
+    yield ',"active_tw_theory":'
+    yield active_tw_theory_s
+    yield ',"circulator_on":'
+    yield circulator_s
+    yield ',"text_trend_c_per_h":'
+    yield "%.4f" % float(last_text_slope_c_per_h)
+    yield ',"next_cmd":'
+    yield _json_str(_next_cmd_text(now_ms))
+    yield ',"config_msg":'
+    yield _json_str(config_msg)
+    yield ',"auto_msg":'
+    yield _json_str(auto_msg)
+    yield ',"boot_log":'
+    for piece in _boot_log_stream():
+        yield piece
+    yield ',"web_watchdog_enabled":'
+    yield str(int(1 if web_watchdog_enabled else 0))
+    yield ',"web_watchdog_hours":'
+    yield "%.2f" % float(web_watchdog_hours)
+    yield ',"temp_stop_enabled":'
+    yield str(int(1 if temp_stop_enabled else 0))
+    yield ',"temp_stop_c":'
+    yield "%.1f" % float(temp_stop_c)
+    yield ',"security_msg":'
+    yield _json_str(security_msg)
+    yield ',"safety_status":'
+    yield _json_str(safety_status)
+    yield ',"mpc_params":'
+    if is_admin and full:
+        for piece in _mpc_params_stream():
+            yield piece
+    else:
+        yield "null"
+    yield ',"last_sent_setpoint":'
+    yield str(last_sent_setpoint)
+    yield ',"last_sent_mode":'
+    yield str(last_sent_mode)
+    yield ',"is_admin":'
+    yield admin_s
+    yield ',"estim":'
+    yield _estim_json()
+    yield "}"
 
-
-def build_history_json(part=0):
+def stream_history_json(part=0):
     now_ms = time.ticks_ms()
     win_s = HISTORY_WINDOW_MS // 1000
     start = (history_head - history_count) % HISTORY_MAX_SAMPLES
@@ -1737,8 +1838,13 @@ def build_history_json(part=0):
     c1 = c0 + HISTORY_CHUNK
     if c1 > history_count:
         c1 = history_count
-    out = ['{"window":', str(win_s), ',"parts":', str(parts),
-           ',"p":', str(part), ',"samples":[']
+    yield '{"window":'
+    yield str(win_s)
+    yield ',"parts":'
+    yield str(parts)
+    yield ',"p":'
+    yield str(part)
+    yield ',"samples":['
     first = True
     for k in range(c0, c1):
         idx = (start + k) % HISTORY_MAX_SAMPLES
@@ -1752,12 +1858,10 @@ def build_history_json(part=0):
         cmd_s = "null" if cmd == CMD_SENTINEL else str(int(cmd))
         tw_s = "null" if tw == TEMP_SENTINEL else "%.2f" % (tw / 100.0)
         if not first:
-            out.append(",")
+            yield ","
         first = False
-        out.append("[%.1f,%s,%s,%s,%s]" % (age_s, tin_s, tout_s, cmd_s, tw_s))
-    out.append("]}")
-    return "".join(out)
-
+        yield "[%.1f,%s,%s,%s,%s]" % (age_s, tin_s, tout_s, cmd_s, tw_s)
+    yield "]}"
 
 def parse_int(value):
     if value is None:
@@ -1949,7 +2053,7 @@ def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
 
 
 def _parse_dn_params(params, base):
-    """Retourne (nouveau_dict, changed) ou (None, message_erreur)."""
+    'Retourne (nouveau_dict, changed) ou (None, message_erreur).'
     new_dn = dict(base)
     changed = False
     raw = params.get("dn_day_setpoint")
@@ -2012,8 +2116,7 @@ def apply_mpc_config(query):
     global hyst_enabled, hyst_delta_c, hyst_min_on_min
     global hyst_min_off_min, hyst_min_cmd_pct, text_trend_window_h
     params = parse_query(query)
-    current = _mpc_values_from_current()
-    new_vals = dict(current)
+    new_vals = _mpc_values_from_current()
     new_modes = _copy_mode_params()
     new_hyst = _get_extra_params()
     changed = False
@@ -2138,6 +2241,11 @@ def apply_mpc_config(query):
     _reset_circulator_state()
     reset_mpc_runtime()
     config_msg = "Configuration MPC appliquée"
+    params = None
+    new_vals = None
+    new_hyst = None
+    new_dn = None
+    gc.collect()
     save_config()
     if control_mode in ("auto", "day_night") and not failsafe_active:
         next_periodic_ms = time.ticks_ms()
@@ -2400,6 +2508,16 @@ def send_ers_group(mode, setpoint):
             ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
 
 
+def _http_stream_header(content_type):
+    return (
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: %s\r\n"
+        "Cache-Control: no-store\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n\r\n" % content_type
+    ).encode("utf-8")
+
+
 def _http_status_response(status, content_type, body, extra_headers="",
                           keep_alive=True, cache_control="no-store"):
     conn_hdr = "keep-alive" if keep_alive else "close"
@@ -2445,8 +2563,26 @@ def _http_action_response(ajax, ok, keep_alive=True, extra_headers=""):
     return _http_redirect_response(keep_alive, extra_headers)
 
 
+_static_handles = {}
+
+
 def _http_open_static(path):
     return open(path, "rb")
+
+
+def _http_static_reader(path):
+    # Un seul descripteur ouvert par ressource statique, réutilisé par seek :
+    # évite les ouvertures/fermetures FatFS répétées qui fragmentent le tas
+    # système de l'ESP32.
+    fh = _static_handles.get(path)
+    if fh is None:
+        fh = _http_open_static(path)
+        _static_handles[path] = fh
+    try:
+        fh.seek(0)
+    except Exception:
+        pass
+    return fh
 
 
 def _http_static_plan(route, headers, keep_alive):
@@ -2457,6 +2593,13 @@ def _http_static_plan(route, headers, keep_alive):
     elif route == "/app.js":
         path = "/static/app.js.gz" if use_gzip else "/static/app.js"
         content_type = "application/javascript; charset=utf-8"
+    elif (route.startswith("/app_") and route.endswith(".js") and
+          route[5:-3].isdigit()):
+        path = "/static" + route + (".gz" if use_gzip else "")
+        content_type = "application/javascript; charset=utf-8"
+    elif route == "/aide" or route == "/aide.html":
+        path = "/static/aide.html.gz" if use_gzip else "/static/aide.html"
+        content_type = "text/html; charset=utf-8"
     else:
         path = "/static/index.html.gz" if use_gzip else "/static/index.html"
         content_type = "text/html; charset=utf-8"
@@ -2466,7 +2609,9 @@ def _http_static_plan(route, headers, keep_alive):
         return _http_status_response(
             "200 OK", content_type, b"", "", keep_alive)
     header_extra = "Content-Encoding: gzip\r\n" if use_gzip else ""
-    conn_hdr = "keep-alive" if keep_alive else "close"
+    # Fichier statique : fermeture systématique après la réponse (le client
+    # ferme le premier, l'ESP32 conserve un seul gros transfert à la fois).
+    conn_hdr = "close"
     header = (
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: %s\r\n"
@@ -2571,10 +2716,9 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
             for item in query.split("&"):
                 if item == "full=1":
                     full = True
-        body_bytes = build_data_json(is_admin, full).encode("utf-8")
-        return _http_status_response(
-            "200 OK", "application/json; charset=utf-8", body_bytes,
-            "", keep_alive)
+        gc.collect()
+        return (_http_stream_header("application/json; charset=utf-8"),
+                stream_data_json(is_admin, full))
     if route == "/history":
         part = 0
         if query:
@@ -2585,80 +2729,51 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
                     except Exception:
                         part = 0
         gc.collect()
-        body_bytes = build_history_json(part).encode("utf-8")
-        return _http_status_response(
-            "200 OK", "application/json; charset=utf-8", body_bytes,
-            "", keep_alive)
+        return (_http_stream_header("application/json; charset=utf-8"),
+                stream_history_json(part))
     return _http_static_plan(route, headers, keep_alive)
+
+
+# États d'une session HTTP (une seule session peut être en émission à la
+# fois, les autres attendent leur tour ou la fermeture passive du client).
+_HTTP_READ = 1
+_HTTP_READY = 2
+_HTTP_SEND = 3
+_HTTP_FIN = 4
+_HTTP_CLOSED = 0
+_http_clients = []
+_http_sender = None
 
 
 class _HttpConn:
     pass
 
 
-_http_clients = []
-
-
 def _http_drop(c):
-    f = c.file
-    if f is not None:
-        try:
-            f.close()
-        except Exception:
-            pass
-        c.file = None
+    global _http_sender
+    c.state = _HTTP_CLOSED
+    c.gen = None
+    c.body = None
+    c.fh = None
+    c.out = b""
+    c.req = b""
+    if _http_sender is c:
+        _http_sender = None
+    try:
+        _http_clients.remove(c)
+    except ValueError:
+        pass
     try:
         c.conn.close()
     except Exception:
         pass
-    c.closed = True
 
 
-def _http_begin_response(c, plan, keep_alive, now):
-    if plan.__class__ is tuple:
-        c.hdr = plan[0]
-        c.file = _http_open_static(plan[1])
-    else:
-        c.hdr = plan
-        c.file = None
-    c.hdr_pos = 0
-    c.file_chunk = None
-    c.file_chunk_pos = 0
-    c.keep_alive = keep_alive
-    c.state = 1
-    c.next_tx_ms = 0
-    c.wdeadline = time.ticks_add(now, HTTP_WRITE_STALL_MS)
-
-
-def _http_read_step(c, now):
-    if time.ticks_diff(now, c.deadline) >= 0:
-        _http_drop(c)
-        return True
-    try:
-        data = c.conn.recv(1024)
-    except OSError as e:
-        err = e.args[0] if e.args else 0
-        if err == 11:
-            return False
-        raise
-    if data is None:
-        return False
-    if not data:
-        _http_drop(c)
-        return True
-    c.buf.extend(data)
-    c.deadline = time.ticks_add(now, HTTP_READ_TIMEOUT_MS)
-
-    sep = c.buf.find(b"\r\n\r\n")
+def _parse_http_request(data):
+    sep = data.find(b"\r\n\r\n")
     if sep < 0:
-        if len(c.buf) > HTTP_MAX_HEAD:
-            _http_drop(c)
-            return True
-        return True
-    if sep > HTTP_MAX_HEAD:
-        _http_drop(c)
-        return True
-    head_text = bytes(c.buf[:sep]).decode("utf-8", "replace")
+        return None
+    head_text = data[:sep].decode("utf-8", "replace")
     lines = head_text.split("\r\n")
     first_line = lines[0] if lines else ""
     headers = {}
@@ -2673,94 +2788,232 @@ def _http_read_step(c, now):
     if cl < 0:
         cl = 0
     if cl > HTTP_MAX_BODY:
-        _http_drop(c)
-        return True
-    body_start = sep + 4
-    if len(c.buf) - body_start < cl:
-        if len(c.buf) > HTTP_MAX_HEAD + HTTP_MAX_BODY:
-            _http_drop(c)
-            return True
-        return True
-    body_bytes = bytes(c.buf[body_start:body_start + cl])
-    body_text = body_bytes.decode("utf-8", "replace") if cl > 0 else ""
-    c.buf = bytearray()
+        cl = HTTP_MAX_BODY
+    body = data[sep + 4:sep + 4 + cl]
+    body_text = body.decode("utf-8", "replace") if cl > 0 else ""
+    return first_line, headers, body_text
 
+
+def _http_begin_request(c, data, now):
+    req = _parse_http_request(data)
+    if req is None:
+        _http_drop(c)
+        return
+    first_line, headers, body_text = req
     parts = first_line.split()
     method = parts[0].upper() if len(parts) > 0 else "GET"
     path = parts[1] if len(parts) > 1 else "/"
-    proto = parts[2].upper() if len(parts) > 2 else "HTTP/1.1"
-    req_conn = headers.get("connection", "").lower()
-    if proto == "HTTP/1.0":
-        keep_alive = req_conn == "keep-alive"
-    else:
-        keep_alive = req_conn != "close"
-    plan = _http_dispatch(method, path, headers, body_text, keep_alive)
-    _http_begin_response(c, plan, keep_alive, now)
-    return True
-
-
-def _http_write_step(c, now):
-    if time.ticks_diff(now, c.wdeadline) >= 0:
+    gc.collect()
+    try:
+        plan = _http_dispatch(method, path, headers, body_text, False)
+    except Exception as e:
+        print("HTTP DISP ERR", repr(e))
         _http_drop(c)
-        return True
-    progressed = False
-    if c.hdr_pos < len(c.hdr):
-        piece = c.hdr[c.hdr_pos:c.hdr_pos + HTTP_CHUNK]
-        kind = 0
-    elif c.file is not None:
-        chunk = c.file_chunk
-        if chunk is None or c.file_chunk_pos >= len(chunk):
-            chunk = c.file.read(HTTP_CHUNK)
-            c.file_chunk = chunk
-            c.file_chunk_pos = 0
-        if not chunk:
-            try:
-                c.file.close()
-            except Exception:
-                pass
-            c.file = None
-            c.file_chunk = None
-            return True
-        piece = chunk[c.file_chunk_pos:]
-        kind = 1
+        return
+    gc.collect()
+    c.plan_type = 0
+    c.header = b""
+    c.body = None
+    c.gen = None
+    c.gen_done = False
+    c.file_path = None
+    c.remaining = 0
+    c.fh = None
+    if plan.__class__ is tuple:
+        if len(plan) == 3:
+            c.plan_type = 1
+            c.header = plan[0]
+            c.file_path = plan[1]
+            c.remaining = plan[2]
+        else:
+            c.plan_type = 2
+            c.header = plan[0]
+            c.gen = plan[1]
     else:
-        piece = None
-        kind = 2
-    if piece is not None:
+        c.body = plan
+    c.header_done = False
+    c.out = b""
+    c.out_pos = 0
+    c.state = _HTTP_READY
+
+
+def _http_next_chunk(c):
+    if not c.header_done:
+        c.header_done = True
+        if c.header:
+            return c.header
+    if c.plan_type == 0:
+        body = c.body
+        c.body = None
+        if body:
+            return body
+        return None
+    if c.plan_type == 1:
+        if c.remaining <= 0:
+            return None
+        if c.fh is None:
+            c.fh = _http_static_reader(c.file_path)
+        n = HTTP_CHUNK
+        if c.remaining < n:
+            n = c.remaining
+        chunk = c.fh.read(n)
+        if not chunk:
+            return None
+        c.remaining -= len(chunk)
+        return chunk
+    # Flux JSON chunked, généré par petits morceaux.
+    if c.gen is None:
+        return None
+    buf = bytearray()
+    try:
+        while len(buf) < HTTP_STREAM_CHUNK:
+            piece = next(c.gen)
+            if piece:
+                buf.extend(piece.encode("utf-8"))
+    except StopIteration:
+        c.gen_done = True
+    except Exception as e:
+        print("HTTP GEN ERR", repr(e))
+        c.gen = None
+        return None
+    if buf:
+        return (("%x\r\n" % len(buf)).encode("utf-8") + bytes(buf) +
+                b"\r\n")
+    if c.gen_done:
+        c.gen = None
+        return b"0\r\n\r\n"
+    return None
+
+
+def _http_start_send(c, now):
+    global _http_sender
+    _http_sender = c
+    c.state = _HTTP_SEND
+    c.deadline = time.ticks_add(now, HTTP_RESPONSE_MAX_MS)
+    c.last_tx = now
+
+
+def _http_promote_sender(now):
+    if _http_sender is not None:
+        return
+    for o in _http_clients:
+        if o.state == _HTTP_READY:
+            _http_start_send(o, now)
+            return
+
+
+def _http_step_read(c, now):
+    if time.ticks_diff(now, c.read_deadline) >= 0:
+        _http_drop(c)
+        return
+    try:
+        chunk = c.conn.recv(1024)
+    except OSError as e:
+        err = e.args[0] if e.args else 0
+        if err in (11, 35):
+            return
+        _http_drop(c)
+        return
+    if chunk is None:
+        return
+    if chunk == b"":
+        _http_drop(c)
+        return
+    c.req += chunk
+    if len(c.req) > HTTP_MAX_HEAD + HTTP_MAX_BODY:
+        _http_drop(c)
+        return
+    sep = c.req.find(b"\r\n\r\n")
+    if sep < 0:
+        return
+    if c.need_len == 0:
+        head = c.req[:sep].decode("utf-8", "replace")
+        cl = 0
+        for line in head.split("\r\n")[1:]:
+            if line.lower().startswith("content-length:"):
+                try:
+                    cl = int(line.split(":", 1)[1].strip())
+                except Exception:
+                    cl = 0
+                break
+        if cl < 0:
+            cl = 0
+        if cl > HTTP_MAX_BODY:
+            cl = HTTP_MAX_BODY
+        c.need_len = sep + 4 + cl
+    if len(c.req) < c.need_len:
+        return
+    data = c.req[:c.need_len]
+    c.req = b""
+    _http_begin_request(c, data, now)
+
+
+def _http_step_send(c, now):
+    global _http_sender
+    budget = 4096
+    while True:
+        if c.out_pos >= len(c.out):
+            try:
+                chunk = _http_next_chunk(c)
+            except Exception as e:
+                print("HTTP ERR", repr(e))
+                _http_drop(c)
+                return
+            if chunk is None:
+                c.state = _HTTP_FIN
+                c.fin_deadline = time.ticks_add(now, HTTP_LINGER_MS)
+                c.gen = None
+                c.body = None
+                c.fh = None
+                c.out = b""
+                c.out_pos = 0
+                if _http_sender is c:
+                    _http_sender = None
+                return
+            c.out = chunk
+            c.out_pos = 0
         try:
-            sent = c.conn.send(piece)
+            n = c.conn.write(c.out[c.out_pos:])
         except OSError as e:
             err = e.args[0] if e.args else 0
-            if err == 11:
-                sent = 0
+            if err in (11, 35):
+                n = 0
             else:
-                raise
-        if sent and sent > 0:
-            progressed = True
-            if kind == 0:
-                c.hdr_pos += sent
-            else:
-                c.file_chunk_pos += sent
-            c.wdeadline = time.ticks_add(now, HTTP_WRITE_STALL_MS)
-            c.next_tx_ms = time.ticks_add(now, HTTP_TX_INTERVAL_MS)
-    if c.hdr_pos >= len(c.hdr) and c.file is None:
-        if c.keep_alive:
-            c.state = 0
-            c.buf = bytearray()
-            c.deadline = time.ticks_add(now, HTTP_IDLE_TIMEOUT_MS)
-            c.hdr = b""
-            c.hdr_pos = 0
-            c.file_chunk = None
-            c.file_chunk_pos = 0
-            c.keep_alive = False
-        else:
+                _http_drop(c)
+                return
+        if n is None:
+            n = 0
+        if n > 0:
+            c.out_pos += n
+            c.last_tx = now
+            budget -= n
+            if budget <= 0:
+                return
+            continue
+        if (time.ticks_diff(now, c.deadline) >= 0 or
+                time.ticks_diff(now, c.last_tx) >= HTTP_WRITE_STALL_MS):
             _http_drop(c)
-        return True
-    return progressed
+            return
+        return
 
 
-def handle_http(srv):
-    global _http_clients
+def _http_step_fin(c, now):
+    try:
+        d = c.conn.recv(64)
+        if d == b"":
+            _http_drop(c)
+            return
+    except OSError as e:
+        err = e.args[0] if e.args else 0
+        if err not in (11, 35):
+            _http_drop(c)
+            return
+    if time.ticks_diff(now, c.fin_deadline) >= 0:
+        _http_drop(c)
+
+
+def handle_http(srv, wdt=None):
+    now = time.ticks_ms()
     if len(_http_clients) < HTTP_MAX_CLIENTS:
         try:
             conn, addr = srv.accept()
@@ -2768,65 +3021,54 @@ def handle_http(srv):
             conn = None
         if conn is not None:
             try:
-                try:
-                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except Exception:
-                    pass
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+            try:
                 conn.setblocking(False)
-                c = _HttpConn()
-                c.conn = conn
-                c.state = 0
-                c.buf = bytearray()
-                c.deadline = time.ticks_add(time.ticks_ms(),
-                                            HTTP_READ_TIMEOUT_MS)
-                c.keep_alive = False
-                c.hdr = b""
-                c.hdr_pos = 0
-                c.file = None
-                c.file_chunk = None
-                c.file_chunk_pos = 0
-                c.wdeadline = 0
-                c.next_tx_ms = 0
-                c.closed = False
-                _http_clients.append(c)
-            except Exception as e:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                print("HTTP ACCEPT ERR", repr(e))
-    if not _http_clients:
-        return
-    now = time.ticks_ms()
+            except Exception:
+                pass
+            c = _HttpConn()
+            c.conn = conn
+            c.state = _HTTP_READ
+            c.req = b""
+            c.need_len = 0
+            c.read_deadline = time.ticks_add(now, HTTP_READ_TIMEOUT_MS)
+            c.header = b""
+            c.body = None
+            c.gen = None
+            c.gen_done = False
+            c.out = b""
+            c.out_pos = 0
+            c.plan_type = 0
+            c.header_done = False
+            c.file_path = None
+            c.fh = None
+            c.remaining = 0
+            c.deadline = now
+            c.last_tx = now
+            c.fin_deadline = now
+            _http_clients.append(c)
     for c in list(_http_clients):
-        if c.closed:
-            continue
+        st = c.state
         try:
-            if c.state == 0:
-                _http_read_step(c, now)
-                if not c.closed and c.state == 1:
-                    # Envoie immédiatement le premier bloc de la réponse pour
-                    # que les commandes soient confirmées sans attendre le tour
-                    # suivant de la boucle principale (MPC/ERS).
-                    _http_write_step(c, time.ticks_ms())
-            elif time.ticks_diff(now, c.next_tx_ms) >= 0:
-                _http_write_step(c, now)
+            if st == _HTTP_READ:
+                _http_step_read(c, now)
+            elif st == _HTTP_SEND:
+                _http_step_send(c, now)
+            elif st == _HTTP_FIN:
+                _http_step_fin(c, now)
         except Exception as e:
             print("HTTP ERR", repr(e))
             _http_drop(c)
-    if _http_clients:
-        alive = []
-        for c in _http_clients:
-            if not c.closed:
-                alive.append(c)
-        _http_clients = alive
+    _http_promote_sender(now)
 
 
 def start_web_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", HTTP_PORT))
-    srv.listen(8)
+    srv.listen(4)
     srv.setblocking(False)
     return srv
 
@@ -3089,8 +3331,8 @@ def main():
     while True:
         now_ms = time.ticks_ms()
 
-        # Serveur web non bloquant
-        handle_http(srv)
+        # Serveur web
+        handle_http(srv, wdt)
         if mdns_sock is not None:
             handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
 
@@ -3482,7 +3724,7 @@ def main():
 
 
 def run_app():
-    """Relance automatiquement l'application en cas d'erreur non gérée."""
+    "Relance automatiquement l'application en cas d'erreur non gérée."
     import sys
     while True:
         try:

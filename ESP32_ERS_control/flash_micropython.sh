@@ -49,16 +49,21 @@ sleep 2
 
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
-echo "Génération des assets statiques (HTML avec CSS/JS intégrés)..."
+echo "Génération des assets statiques..."
 python3 "$SCRIPT_DIR/build_static.py"
-echo "Compilation des modules en .mpy..."
-for mod in app control ers_tx; do
+echo "Préparation des chaînes externalisées et compilation des modules en .mpy..."
+python3 "$SCRIPT_DIR/build_strings.py" "$SCRIPT_DIR/app.py" \
+  "$BUILD_DIR/app_build.py" "$BUILD_DIR/strings.bin"
+"$MPY_CROSS" -O3 -X no-source-lines -s app.py \
+  -o "$BUILD_DIR/app.mpy" "$BUILD_DIR/app_build.py"
+for mod in control ers_tx; do
   "$MPY_CROSS" -O3 -X no-source-lines -s "$mod.py" \
     -o "$BUILD_DIR/$mod.mpy" "$SCRIPT_DIR/$mod.py"
 done
 
-echo "Copie de app.mpy, control.mpy, ers_tx.mpy, main.py, wifi_boot.py, umqtt et static..."
+echo "Copie de app.mpy, strings.bin, control.mpy, ers_tx.mpy, main.py, wifi_boot.py, umqtt et static..."
 "$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/app.mpy" :app.mpy
+"$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/strings.bin" :strings.bin
 "$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/control.mpy" :control.mpy
 "$MPREMOTE" connect "$PORT" fs cp "$BUILD_DIR/ers_tx.mpy" :ers_tx.mpy
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/main.py" :main.py
@@ -67,11 +72,12 @@ echo "Copie de app.mpy, control.mpy, ers_tx.mpy, main.py, wifi_boot.py, umqtt et
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/__init__.py" :umqtt/__init__.py
 "$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/umqtt/simple.py" :umqtt/simple.py
 "$MPREMOTE" connect "$PORT" fs mkdir :static || true
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/style.css" :static/style.css
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/style.css.gz" :static/style.css.gz
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js" :static/app.js
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/app.js.gz" :static/app.js.gz
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/index.html" :static/index.html
-"$MPREMOTE" connect "$PORT" fs cp "$SCRIPT_DIR/static/index.html.gz" :static/index.html.gz
+for f in "$SCRIPT_DIR/static"/*; do
+  name="$(basename "$f")"
+  case "$name" in
+    *.template.html) continue ;;
+  esac
+  "$MPREMOTE" connect "$PORT" fs cp "$f" ":static/$name"
+done
 "$MPREMOTE" connect "$PORT" reset
 echo "Terminé."

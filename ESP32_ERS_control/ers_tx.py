@@ -61,6 +61,23 @@ def build_frame(frame_index, mode, setpoint, battery):
     return frame
 
 
+# Valeurs de durées mises en cache : une trame ne comporte que quelques
+# longueurs d'impulsion différentes (multiples du demi-bit). Réutiliser ces
+# objets entiers évite de créer des centaines d'objets Python à chaque
+# émission, ce qui pouvait faire grandir le tas MicroPython aux dépens du
+# tas IDF utilisé par le WiFi/lwIP.
+_PULSE_VALUE_CACHE = {}
+
+
+def _pulse_value(cells, half_bit_us):
+    key = (half_bit_us, cells)
+    val = _PULSE_VALUE_CACHE.get(key)
+    if val is None:
+        val = cells * half_bit_us
+        _PULSE_VALUE_CACHE[key] = val
+    return val
+
+
 def frame_pulse_durations(frame, half_bit_us=HALF_BIT_US):
     """Retourne la liste des durées (en unités RMT) des niveaux successifs.
 
@@ -68,7 +85,7 @@ def frame_pulse_durations(frame, half_bit_us=HALF_BIT_US):
     à l'état LOW (idle_level=False du RMT). Les demi-bits consécutifs de même
     niveau sont fusionnés en une seule impulsion (durées de 1 ou 2 demi-bits).
     """
-    runs = []  # [niveau, nombre_de_demi_bits]
+    runs = []  # [niveau, nombre de demi-bits]
     state = 0
     bitstuff_count = 0
 
@@ -105,8 +122,56 @@ def frame_pulse_durations(frame, half_bit_us=HALF_BIT_US):
                     add_cell(state)
                     bitstuff_count = 0
 
-    return [cells * half_bit_us for _, cells in runs]
+    return [_pulse_value(cells, half_bit_us) for _, cells in runs]
 
+
+def _frame_pulse_list(frame, half_bit_us=HALF_BIT_US):
+    out = []
+    state = 0
+    bitstuff_count = 0
+    cur_level = -1
+    cur_cells = 0
+    for byte_index in range(1, 17):
+        value = frame[byte_index - 1]
+        for n in range(8):
+            bit = (value >> n) & 1
+
+            state ^= 1
+            if state == cur_level:
+                cur_cells += 1
+            else:
+                if cur_cells:
+                    out.append(_pulse_value(cur_cells, half_bit_us))
+                cur_level = state
+                cur_cells = 1
+
+            if bit:
+                state ^= 1
+            if state == cur_level:
+                cur_cells += 1
+            else:
+                out.append(_pulse_value(cur_cells, half_bit_us))
+                cur_level = state
+                cur_cells = 1
+
+            if 4 <= byte_index <= 14:
+                if bit:
+                    bitstuff_count += 1
+                else:
+                    bitstuff_count = 0
+                if bitstuff_count >= 5:
+                    state ^= 1
+                    if state == cur_level:
+                        cur_cells += 1
+                    else:
+                        out.append(_pulse_value(cur_cells, half_bit_us))
+                        cur_level = state
+                        cur_cells = 1
+                    cur_cells += 1
+                    bitstuff_count = 0
+    if cur_cells:
+        out.append(_pulse_value(cur_cells, half_bit_us))
+    return out
 
 class ERSTransmitter:
     def __init__(self, pin_no=TX_PIN, use_rmt=True):
@@ -189,21 +254,26 @@ class ERSTransmitter:
             raise ValueError("batterie invalide")
 
         frames = [build_frame(idx, mode, setpoint, battery) for idx in range(3)]
-        # Pré-calcule les durées RMT avant de mesurer le départ de trame,
-        # pour que le temps de calcul Python n'écourte pas l'intervalle de 250 ms.
-        durations = None
+        # Une seule liste de durées est conservée à la fois ; celle de la
+        # trame suivante est calculée pendant l'attente de l'intervalle de
+        # 250 ms, ce qui préserve la cadence tout en divisant le pic mémoire.
+        pulses = None
         if self._rmt is not None:
-            durations = [frame_pulse_durations(f, HALF_BIT_US) for f in frames]
+            pulses = _frame_pulse_list(frames[0], HALF_BIT_US)
 
         for idx in range(3):
             start_us = time.ticks_us()
             if self._rmt is not None:
-                self._send_frame_rmt(frames[idx], durations[idx])
+                self._send_frame_rmt(frames[idx], pulses)
             else:
                 self.send_frame(frames[idx])
 
             if idx < 2:
                 deadline = time.ticks_add(start_us, FRAME_INTERVAL_US)
+                next_pulses = None
+                if self._rmt is not None:
+                    next_pulses = _frame_pulse_list(frames[idx + 1],
+                                                    HALF_BIT_US)
                 while True:
                     remaining = time.ticks_diff(deadline, time.ticks_us())
                     if remaining <= 0:
@@ -212,6 +282,7 @@ class ERSTransmitter:
                         time.sleep_ms(1)
                     elif remaining > 100:
                         time.sleep_us(50)
+                pulses = next_pulses
 
         if self._rmt is None:
             self.pin.value(0)
