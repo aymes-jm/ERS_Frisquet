@@ -53,7 +53,7 @@
 <div class="admin-only tabs" id="admin_tabs" role="tablist" aria-label="Paramètres administrateur" hidden>
 <button type="button" class="tab-btn active" id="tab_btn_modes" role="tab" aria-selected="true">Modes</button>
 <button type="button" class="tab-btn" id="tab_btn_security" role="tab" aria-selected="false">Sécurité</button>
-<button type="button" class="tab-btn" id="tab_btn_wifi" role="tab" aria-selected="false">WiFi-STA</button>
+<button type="button" class="tab-btn" id="tab_btn_wifi" role="tab" aria-selected="false">Wifi</button>
 </div>
 
 <div class="card admin-only" id="mode_card" hidden>
@@ -139,18 +139,24 @@
 </div>
 
 <div class="card admin-only" id="wifi_card" hidden>
-<h2>WiFi-STA</h2>
-<p class="sub">Réseau WiFi station utilisé par le module. La validation enregistre les paramètres puis redémarre automatiquement l'ESP32 pour se connecter au nouveau réseau.</p>
+<h2>Wifi</h2>
 <form id="form-wifi" method="post" action="/wifi" class="mode-form">
-<label>Réseau (SSID) : <input id="wifi_ssid" name="ssid" type="text" maxlength="32" autocomplete="off" required></label>
-<label>Mot de passe : <input id="wifi_password" name="password" type="password" maxlength="64" autocomplete="new-password"></label>
+<label>Mode : <select id="wifi_mode" name="mode"><option value="sta" selected>STA (connexion au réseau)</option><option value="ap">AP (point d'accès)</option></select></label>
+<div id="wifi_sta_fields">
+<label>Réseau STA (SSID) : <input id="wifi_ssid" name="ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe STA : <input id="wifi_password" name="password" type="password" maxlength="64" autocomplete="new-password" placeholder="vide = conserver"></label>
+</div>
+<div id="wifi_ap_fields" hidden>
+<label>Nom réseau AP (SSID) : <input id="wifi_ap_ssid" name="ap_ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe AP : <input id="wifi_ap_password" name="ap_password" type="password" maxlength="63" autocomplete="new-password" placeholder="vide = conserver (8..63 caractères)"></label>
+</div>
 <div class="btn-row">
 <button type="submit" class="mode-apply">Enregistrer et redémarrer</button>
 <span id="wifi_state" class="apply-state state-standby">standby</span>
 </div>
 </form>
 <p class="sub" id="wifi_msg"></p>
-<p class="sub">Le mot de passe n'est jamais réaffiché. Le module redémarre après validation et tente de se connecter au réseau saisi.</p>
+<p class="sub">Le mode STA tente la connexion 3 fois puis bascule automatiquement en mode AP en cas d'échec. La validation mémorise tous les paramètres et redémarre l'ESP32. Les mots de passe ne sont jamais réaffichés.</p>
 </div>
 
 <div class="card">
@@ -177,9 +183,9 @@
 <p class="sub">Dernière lecture extérieure UTC : <span id="ext_last_utc">--</span></p>
 </div>
 
-<div class="card">
+<div class="card admin-only" id="mpc_config_card" hidden>
 <h2>Configuration MPC</h2>
-<form id="form-config" method="get" action="/config" class="grid admin-only" hidden>
+<form id="form-config" method="get" action="/config" class="grid">
 <div class="cfg-group">
 <h3>Horizons et retard</h3>
 <div class="cfg-row">

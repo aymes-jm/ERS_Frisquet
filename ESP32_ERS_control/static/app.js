@@ -79,6 +79,15 @@ trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 trackForm('form-security','security','security');
 trackForm('form-wifi','wifi','wifi');
+function updateWifiModeUI(){
+  var m=document.getElementById('wifi_mode');
+  var sf=document.getElementById('wifi_sta_fields');
+  var af=document.getElementById('wifi_ap_fields');
+  if(!m){return;}
+  var isAp=(m.value==='ap');
+  if(sf){sf.hidden=isAp;}
+  if(af){af.hidden=!isAp;}
+}
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function applyData(d){
@@ -189,7 +198,11 @@ function applyData(d){
   }
   setText('security_msg',d.security_msg||'');
   setText('safety_status',d.safety_status||'Aucune');
-  if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null&&!dirty.wifi){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
+  if(!dirty.wifi){
+    if(d.wifi_mode!==undefined&&d.wifi_mode!==null){setSelect('wifi_mode',d.wifi_mode,'wifi');updateWifiModeUI();}
+    if(d.wifi_ssid!==undefined&&d.wifi_ssid!==null){setInput('wifi_ssid',d.wifi_ssid,'wifi');}
+    if(d.wifi_ap_ssid!==undefined&&d.wifi_ap_ssid!==null){setInput('wifi_ap_ssid',d.wifi_ap_ssid,'wifi');}
+  }
   var bl=document.getElementById('boot_log');
   if(bl){
     var bootLabels={WDT:'Watchdog',PWRON:'Mise sous tension / brownout',HARD:'Reset matériel / logiciel / panique',SOFT:'Soft reset',DEEPSLEEP:'Réveil deepsleep',UNKNOWN:'Inconnue'};
@@ -347,25 +360,33 @@ function submitForm(kind,form){
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
   var tbw=document.getElementById('tab_btn_wifi');
   if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
+  var wmSel=document.getElementById('wifi_mode');
+  if(wmSel){wmSel.addEventListener('change',function(){updateWifiModeUI();});}
+  updateWifiModeUI();
   var fw=document.getElementById('form-wifi');
   if(fw){
     fw.addEventListener('submit',function(e){
       e.preventDefault();
       if(applyState.wifi==='en cours'){return;}
+      var wm=document.getElementById('wifi_mode');
       var ss=document.getElementById('wifi_ssid');
       var pw=document.getElementById('wifi_password');
+      var apss=document.getElementById('wifi_ap_ssid');
+      var appw=document.getElementById('wifi_ap_password');
       var msg=document.getElementById('wifi_msg');
-      if(!ss||!ss.value){if(msg){msg.textContent='Erreur : SSID requis';}return;}
+      if(!ss||!ss.value||!apss||!apss.value){if(msg){msg.textContent='Erreur : SSID STA et AP requis';}return;}
       setApplyState('wifi','en cours');
       if(msg){msg.textContent='';}
+      var body='mode='+encodeURIComponent(wm?wm.value:'sta')+'&ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:'')+'&ap_ssid='+encodeURIComponent(apss.value)+'&ap_password='+encodeURIComponent(appw?appw.value:'');
       queueNet(function(){
-        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:'ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:''),cache:'no-store',credentials:'same-origin'},8000,'json');
+        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:body,cache:'no-store',credentials:'same-origin'},8000,'json');
       }).then(function(out){
         var r=out.resp;var j=out.body||{};
         if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status));}
         dirty.wifi=false;
         if(pw){pw.value='';}
-        if(msg){msg.textContent='WiFi enregistré — redémarrage du module en cours...';}
+        if(appw){appw.value='';}
+        if(msg){msg.textContent='Wifi enregistré — redémarrage du module en cours...';}
         setApplyState('wifi','appliqué');
         dataEpoch++;
       }).catch(function(err){

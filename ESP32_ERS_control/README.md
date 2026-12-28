@@ -42,7 +42,8 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 
 | Élément | Valeur |
 |---|---|
-| WiFi station | `DOMOTIC` / `Hello!?123` |
+| WiFi station (défaut) | `DOMOTIC` / `Hello!?123` ; bascule AP après 3 échecs |
+| WiFi AP (défaut) | SSID `Frisquet-ERS-Control` / mot de passe `frisquet123` |
 | MQTT | `192.168.1.7:1883` |
 | Capteur intérieur `Tint` | `tele/LAMPESALON/SENSOR`, échantillonnage capteur ~30 s |
 | Capteur extérieur `Text` | `tele/WIND/SENSOR` |
@@ -305,14 +306,24 @@ Routes d'authentification :
 - `POST /password` avec `new_password=...` (admin requis) : change le mot de
   passe et invalide les autres sessions.
 
-L'onglet admin **WiFi-STA** permet de saisir le réseau (`ssid`, 1–32 octets)
-et son mot de passe (0–64 octets). La validation envoie `POST /wifi`
-(`application/x-www-form-urlencoded`, admin requis), enregistre les
-identifiants dans `/wifi.json`, puis redémarre automatiquement l'ESP32 après
-1,5 s pour se connecter au nouveau réseau. Le SSID courant est exposé dans
-`/data?full=1` (`wifi_ssid`, admin uniquement) et le mot de passe n'est jamais
-renvoyé. En l'absence de `/wifi.json`, les valeurs par défaut `DOMOTIC` /
-`Hello!?123` restent utilisées par `wifi_boot.py`.
+L'onglet admin **Wifi** commence par le choix du mode **STA** ou **AP** :
+
+- **STA** : réseau (`ssid`, 1–32 octets) et mot de passe (0–64 octets) du
+  réseau existant. Au démarrage, le module fait 3 tentatives de connexion
+  (5 s max chacune) ; après 3 échecs, il bascule automatiquement en mode AP.
+- **AP** : nom du réseau AP (`ap_ssid`, 1–32 octets) et mot de passe AP
+  (`ap_password`, vide ou 8–63 octets). En mode AP, le point d'accès est
+  démarré directement au boot (adresse par défaut `192.168.4.1`).
+
+La validation envoie `POST /wifi` (`application/x-www-form-urlencoded`, admin
+requis), mémorise tous les paramètres dans `/wifi.json` et redémarre
+automatiquement l'ESP32 après 1,5 s. Un mot de passe laissé vide conserve le
+mot de passe existant ; les mots de passe ne sont jamais réaffichés. Les
+valeurs exposées dans `/data?full=1` (admin uniquement) sont `wifi_mode`,
+`wifi_ssid` et `wifi_ap_ssid`. En l'absence de `/wifi.json`, les valeurs par
+défaut restent `DOMOTIC` / `Hello!?123` en STA et
+`Frisquet-ERS-Control` / `frisquet123` en AP. La carte **Configuration MPC**
+n'est affichée qu'en mode administrateur.
 
 - `/` : page `Frisquet-ERS-control` — squelette HTML statique
   `static/index.html` ; bandeau en haut avec mode de fonctionnement en cours,
@@ -377,9 +388,9 @@ renvoyé. En l'absence de `/wifi.json`, les valeurs par défaut `DOMOTIC` /
 - `/security?web_watchdog_enabled=1|0&web_watchdog_hours=1..720&temp_stop_enabled=1|0&temp_stop_c=5..40`
   : règle la veille web et le seuil de température intérieure provoquant
   l'arrêt automatique — admin requis.
-- `POST /wifi` avec `ssid=...&password=...` : enregistre les identifiants
-  WiFi-STA dans `/wifi.json` et redémarre le module pour les appliquer — admin
-  requis.
+- `POST /wifi` avec `mode=sta|ap&ssid=...&password=...&ap_ssid=...&ap_password=...`
+  : enregistre tous les paramètres WiFi dans `/wifi.json` et redémarre le
+  module pour les appliquer — admin requis.
 - Les boutons d'application des modes (Régulation, Jour/Nuit, Arrêt, Manuel)
   et « Appliquer la configuration MPC » affichent à leur droite l'état de la
   demande : `standby`, `en cours` ou `appliqué` (retour automatique à
@@ -396,8 +407,9 @@ renvoyé. En l'absence de `/wifi.json`, les valeurs par défaut `DOMOTIC` /
   `dn_transition_h`, `dn_steps`, `dn_current_setpoint`, `dn_phase`,
   `effective_setpoint` — consigne effectivement appliquée par le MPC, `null`
   en Manuel/Arrêt ; `mem` — état mémoire courant : `gc_free`, `gc_alloc`,
-  `idf_total`, `idf_free`, `idf_largest`, `idf_min` ; `wifi_ssid` — SSID
-  WiFi courant, uniquement dans `/data?full=1` en mode admin).
+  `idf_total`, `idf_free`, `idf_largest`, `idf_min` ; `wifi_mode`,
+  `wifi_ssid`, `wifi_ap_ssid` — configuration WiFi courante, uniquement dans
+  `/data?full=1` en mode admin).
 - `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
@@ -417,7 +429,7 @@ statiques et `/strings.bin` (`build_static.py`, `build_strings.py`), compile
 `.mpy` avec `mpy-cross` (`-O3 -X no-source-lines`, requis pour la RAM de
 l'ESP32), puis copie les `.mpy`, `strings.bin`, `main.py`, `wifi_boot.py`,
 `umqtt/` et tous les assets générés dans `static/`. Le fichier `/wifi.json`
-n'est pas requis au flash : il est créé par l'onglet WiFi-STA (sinon les
+n'est pas requis au flash : il est créé par l'onglet Wifi (sinon les
 identifiants par défaut sont utilisés).
 
 ## Tests hors matériel

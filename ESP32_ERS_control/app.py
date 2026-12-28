@@ -38,6 +38,9 @@ except ImportError:
 # --- Configuration ---
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
+WIFI_MODE = "sta"
+WIFI_AP_SSID = "Frisquet-ERS-Control"
+WIFI_AP_PASSWORD = "frisquet123"
 WIFI_CONFIG_PATH = "/wifi.json"
 wifi_reboot_ms = None
 HTTP_PORT = 80
@@ -1802,9 +1805,19 @@ def stream_data_json(is_admin=False, full=False):
     yield str(last_sent_mode)
     yield ',"is_admin":'
     yield admin_s
+    yield ',"wifi_mode":'
+    if is_admin and full:
+        yield _json_str(WIFI_MODE)
+    else:
+        yield "null"
     yield ',"wifi_ssid":'
     if is_admin and full:
         yield _json_str(WIFI_SSID)
+    else:
+        yield "null"
+    yield ',"wifi_ap_ssid":'
+    if is_admin and full:
+        yield _json_str(WIFI_AP_SSID)
     else:
         yield "null"
     yield ',"estim":'
@@ -2722,40 +2735,75 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
             return _http_json_response(
                 "405 Method Not Allowed", '{"ok":false,"error":"POST requis"}',
                 "", keep_alive)
-        global WIFI_SSID, WIFI_PASSWORD, wifi_reboot_ms
+        global WIFI_SSID, WIFI_PASSWORD, WIFI_MODE
+        global WIFI_AP_SSID, WIFI_AP_PASSWORD, wifi_reboot_ms
         params = parse_query(body_text)
-        ssid = params.get("ssid")
-        password = params.get("password")
-        if ssid is None or password is None:
+        mode = params.get("mode", "sta")
+        if mode not in ("sta", "ap"):
             return _http_json_response(
                 "400 Bad Request",
-                '{"ok":false,"error":"SSID et mot de passe requis"}',
+                '{"ok":false,"error":"Mode WiFi invalide (sta/ap)"}',
                 "", keep_alive)
+        ssid = params.get("ssid")
+        ap_ssid = params.get("ap_ssid")
+        if ssid is None:
+            ssid = WIFI_SSID
+        if ap_ssid is None:
+            ap_ssid = WIFI_AP_SSID
         if len(ssid.encode("utf-8")) < 1 or len(ssid.encode("utf-8")) > 32:
             return _http_json_response(
                 "400 Bad Request",
-                '{"ok":false,"error":"SSID invalide (1..32 octets)"}',
+                '{"ok":false,"error":"SSID STA invalide (1..32 octets)"}',
                 "", keep_alive)
-        if len(password.encode("utf-8")) > 64:
+        if (len(ap_ssid.encode("utf-8")) < 1 or
+                len(ap_ssid.encode("utf-8")) > 32):
             return _http_json_response(
                 "400 Bad Request",
-                '{"ok":false,"error":"Mot de passe trop long (max 64 octets)"}',
+                '{"ok":false,"error":"SSID AP invalide (1..32 octets)"}',
                 "", keep_alive)
+        password = params.get("password")
+        if password is None or password == "":
+            password = WIFI_PASSWORD
+        elif len(password.encode("utf-8")) > 64:
+            return _http_json_response(
+                "400 Bad Request",
+                '{"ok":false,"error":"Mot de passe STA trop long (max 64 octets)"}',
+                "", keep_alive)
+        ap_password = params.get("ap_password")
+        if ap_password is None or ap_password == "":
+            ap_password = WIFI_AP_PASSWORD
+        else:
+            ap_len = len(ap_password.encode("utf-8"))
+            if ap_len < 8 or ap_len > 63:
+                return _http_json_response(
+                    "400 Bad Request",
+                    '{"ok":false,"error":"Mot de passe AP invalide (8..63 octets)"}',
+                    "", keep_alive)
         try:
             with open(WIFI_CONFIG_PATH, "w") as fh:
-                fh.write('{"ssid":%s,"password":%s}' % (
-                    _json_str(ssid), _json_str(password)))
+                fh.write(
+                    '{"mode":%s,"ssid":%s,"password":%s,'
+                    '"ap_ssid":%s,"ap_password":%s}' % (
+                        _json_str(mode), _json_str(ssid),
+                        _json_str(password), _json_str(ap_ssid),
+                        _json_str(ap_password)))
         except Exception as e:
             return _http_json_response(
                 "500 Internal Server Error",
                 '{"ok":false,"error":"Erreur sauvegarde WiFi"}',
                 "", keep_alive)
+        WIFI_MODE = mode
         WIFI_SSID = ssid
         WIFI_PASSWORD = password
+        WIFI_AP_SSID = ap_ssid
+        WIFI_AP_PASSWORD = ap_password
         try:
             import wifi_boot
+            wifi_boot.WIFI_MODE = mode
             wifi_boot.WIFI_SSID = ssid
             wifi_boot.WIFI_PASSWORD = password
+            wifi_boot.WIFI_AP_SSID = ap_ssid
+            wifi_boot.WIFI_AP_PASSWORD = ap_password
         except Exception:
             pass
         wifi_reboot_ms = time.ticks_add(time.ticks_ms(), 1500)
@@ -3325,7 +3373,8 @@ def main():
     global boot_ms, circulator_on, circulator_last_switch_ms
     global last_text_slope_c_per_h
     global auto_msg, web_last_seen_ms, safety_status
-    global WIFI_SSID, WIFI_PASSWORD, wifi_reboot_ms
+    global WIFI_SSID, WIFI_PASSWORD, WIFI_MODE
+    global WIFI_AP_SSID, WIFI_AP_PASSWORD, wifi_reboot_ms
 
     # Émetteur OOK 433 MHz : DATA sur GPIO5, forcé à LOW au repos
     tx_off = Pin(5, Pin.OUT, value=0)
@@ -3336,10 +3385,16 @@ def main():
     sta = None
     boot_ticks_ms = None
     boot_reset_cause = None
+    wifi_ap_mode = False
     try:
         import wifi_boot
+        WIFI_MODE = getattr(wifi_boot, "WIFI_MODE", WIFI_MODE)
         WIFI_SSID = getattr(wifi_boot, "WIFI_SSID", WIFI_SSID)
         WIFI_PASSWORD = getattr(wifi_boot, "WIFI_PASSWORD", WIFI_PASSWORD)
+        WIFI_AP_SSID = getattr(wifi_boot, "WIFI_AP_SSID", WIFI_AP_SSID)
+        WIFI_AP_PASSWORD = getattr(wifi_boot, "WIFI_AP_PASSWORD",
+                                   WIFI_AP_PASSWORD)
+        wifi_ap_mode = getattr(wifi_boot, "active_mode", "sta") == "ap"
         sta = wifi_boot.get_sta()
         boot_ticks_ms = getattr(wifi_boot, "boot_ticks_ms", None)
         boot_reset_cause = getattr(wifi_boot, "boot_reset_cause", None)
@@ -3779,8 +3834,9 @@ def main():
             gc.collect()
             next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
 
-        # Reconnexion WiFi périodique si nécessaire
-        if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
+        # Reconnexion WiFi périodique si nécessaire (pas en mode AP)
+        if (not wifi_ap_mode and not sta.isconnected() and
+                time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0):
             print("WIFI reconnect...")
             sta.disconnect()
             sta.connect(WIFI_SSID, WIFI_PASSWORD)

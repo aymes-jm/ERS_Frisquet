@@ -23,25 +23,33 @@
   if(tbs){tbs.addEventListener('click',function(){showAdminTab('security');});}
   var tbw=document.getElementById('tab_btn_wifi');
   if(tbw){tbw.addEventListener('click',function(){showAdminTab('wifi');});}
+  var wmSel=document.getElementById('wifi_mode');
+  if(wmSel){wmSel.addEventListener('change',function(){updateWifiModeUI();});}
+  updateWifiModeUI();
   var fw=document.getElementById('form-wifi');
   if(fw){
     fw.addEventListener('submit',function(e){
       e.preventDefault();
       if(applyState.wifi==='en cours'){return;}
+      var wm=document.getElementById('wifi_mode');
       var ss=document.getElementById('wifi_ssid');
       var pw=document.getElementById('wifi_password');
+      var apss=document.getElementById('wifi_ap_ssid');
+      var appw=document.getElementById('wifi_ap_password');
       var msg=document.getElementById('wifi_msg');
-      if(!ss||!ss.value){if(msg){msg.textContent='Erreur : SSID requis';}return;}
+      if(!ss||!ss.value||!apss||!apss.value){if(msg){msg.textContent='Erreur : SSID STA et AP requis';}return;}
       setApplyState('wifi','en cours');
       if(msg){msg.textContent='';}
+      var body='mode='+encodeURIComponent(wm?wm.value:'sta')+'&ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:'')+'&ap_ssid='+encodeURIComponent(apss.value)+'&ap_password='+encodeURIComponent(appw?appw.value:'');
       queueNet(function(){
-        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:'ssid='+encodeURIComponent(ss.value)+'&password='+encodeURIComponent(pw?pw.value:''),cache:'no-store',credentials:'same-origin'},8000,'json');
+        return fetchWithTimeout('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'fetch'},body:body,cache:'no-store',credentials:'same-origin'},8000,'json');
       }).then(function(out){
         var r=out.resp;var j=out.body||{};
         if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status));}
         dirty.wifi=false;
         if(pw){pw.value='';}
-        if(msg){msg.textContent='WiFi enregistré — redémarrage du module en cours...';}
+        if(appw){appw.value='';}
+        if(msg){msg.textContent='Wifi enregistré — redémarrage du module en cours...';}
         setApplyState('wifi','appliqué');
         dataEpoch++;
       }).catch(function(err){
@@ -145,17 +153,4 @@ function chartSetup(id){
 function chartNoData(ctx,CW,CH){
   ctx.fillStyle='#666';ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.fillText('Pas encore de données (échantillonnage toutes les 30 s)',CW/2,CH/2);
-}
-function drawAxes(ctx,left,top,pw,ph,W){
-  ctx.strokeStyle='#e0e0e0';ctx.lineWidth=1;
-  for(var g=0;g<=4;g++){
-    var y=top+g*ph/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();
-  }
-  var wh=Math.round(W/3600);
-  var xl=[left,left+pw/3,left+2*pw/3,left+pw];
-  var xlab=['-'+wh+' h','-'+Math.round(wh*2/3)+' h','-'+Math.round(wh/3)+' h','- 0h'];
-  ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';
-  for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}
-  ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.beginPath();
-  ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);ctx.lineTo(left+pw,top);ctx.stroke();
 }

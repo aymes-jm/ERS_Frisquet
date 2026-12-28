@@ -1,3 +1,16 @@
+function drawAxes(ctx,left,top,pw,ph,W){
+  ctx.strokeStyle='#e0e0e0';ctx.lineWidth=1;
+  for(var g=0;g<=4;g++){
+    var y=top+g*ph/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();
+  }
+  var wh=Math.round(W/3600);
+  var xl=[left,left+pw/3,left+2*pw/3,left+pw];
+  var xlab=['-'+wh+' h','-'+Math.round(wh*2/3)+' h','-'+Math.round(wh/3)+' h','- 0h'];
+  ctx.fillStyle='#333';ctx.textAlign='center';ctx.textBaseline='top';
+  for(var k=0;k<4;k++){ctx.fillText(xlab[k],xl[k],top+ph+8);}
+  ctx.strokeStyle='#999';ctx.lineWidth=1;ctx.beginPath();
+  ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);ctx.lineTo(left+pw,top);ctx.stroke();
+}
 function drawLegend(ctx,x,y,color,label){
   ctx.fillStyle=color;ctx.fillRect(x,y-1,14,3);
   ctx.fillStyle='#333';ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(label,x+18,y);

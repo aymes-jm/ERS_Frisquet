@@ -79,5 +79,14 @@ trackForm('form-manual','manual','manual');
 trackForm('form-config','cfg','config');
 trackForm('form-security','security','security');
 trackForm('form-wifi','wifi','wifi');
+function updateWifiModeUI(){
+  var m=document.getElementById('wifi_mode');
+  var sf=document.getElementById('wifi_sta_fields');
+  var af=document.getElementById('wifi_ap_fields');
+  if(!m){return;}
+  var isAp=(m.value==='ap');
+  if(sf){sf.hidden=isAp;}
+  if(af){af.hidden=!isAp;}
+}
 function setInput(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
 function setSelect(id,value,dirtyKey){var e=document.getElementById(id);if(!e||dirty[dirtyKey]){return;}if(document.activeElement===e){return;}var s=String(value);if(e.value!==s){e.value=s;}}
