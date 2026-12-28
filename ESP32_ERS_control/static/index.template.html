@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <noscript><meta http-equiv="refresh" content="3"></noscript>
 <title>Frisquet-ERS-control</title>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
 <div class="wrap">
 <h1>Frisquet-ERS-control</h1>
 <p class="clock">Heure UTC : <span id="utc">--</span></p>
+<p class="sub" style="text-align:center"><a href="/etat">État et mémoire</a> · <a href="/aide">Explications des paramètres</a></p>
 
 <div class="card summary-card">
 <div class="summary-item"><span class="summary-label">Mode de fonctionnement</span><span id="summary_mode" class="summary-value summary-mode">--</span></div>
@@ -100,14 +101,14 @@
 </div>
 <div class="mode-panel" id="panel-day_night" hidden>
 <h3>Mode Jour/Nuit (régulation MPC à consigne variable)</h3>
-<p class="sub">Les heures de changement sont en UTC. La transition est centrée sur l'heure de changement et évolue par pas à pente constante.</p>
+<p class="sub">Les heures de changement sont en UTC. La montée nuit→jour est centrée sur l'heure de changement et évolue par pas à pente constante ; le passage jour→nuit est direct (sans rampe).</p>
 <form id="form-day_night" method="get" action="/day_night" class="mode-form">
 <label>Consigne jour (°C) : <input id="dn_day_setpoint" name="dn_day_setpoint" type="number" min="5" max="30" step="0.1" value="20.0"></label>
 <label>Consigne nuit (°C) : <input id="dn_night_setpoint" name="dn_night_setpoint" type="number" min="5" max="30" step="0.1" value="17.0"></label>
 <label>Passage nuit→jour (UTC) : <input id="dn_day_start" name="dn_day_start" type="time" value="07:00"></label>
 <label>Passage jour→nuit (UTC) : <input id="dn_night_start" name="dn_night_start" type="time" value="22:00"></label>
-<label>Durée transition (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
-<label>Nombre de pas : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
+<label>Durée rampe nuit→jour (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
+<label>Nombre de pas de la rampe : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
 <label>Commande max (%) : <input id="dn_max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
 <label>Mode de commande ERS : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <div class="btn-row">
@@ -257,21 +258,13 @@
 </div>
 
 <div class="card">
-<h2>État</h2>
-<p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
-<p class="line">Batterie : <span class="val">OK</span></p>
-<p class="line">Derniers démarrages (du plus récent au plus ancien) :</p>
-<ul class="boot-log" id="boot_log"><li>Aucun démarrage enregistré</li></ul>
-</div>
-
-<div class="card">
 <h2>Explications des paramètres</h2>
 <h3 class="explain-title">Modes de fonctionnement</h3>
 <ul class="explain">
 <li><b>Arrêt</b> : au passage dans ce mode, une commande HORS GEL (4) à 0 % est envoyée (commande logique en deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée. Le mode est conservé au redémarrage (une commande HORS GEL 0 % est alors émise au démarrage).</li>
 <li><b>Manuel</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Le MPC est désactivé ; la commande est envoyée immédiatement puis répétée toutes les 10 min.</li>
 <li><b>Régulation</b> : régulation MPC avec une consigne unique de température intérieure (5 à 30 °C), la commande maximale et le mode de commande ERS choisi.</li>
-<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Chaque changement s'effectue sur une plage de durée configurable (3 h par défaut) centrée sur l'heure de changement ; dans cette plage la consigne évolue par paliers réguliers (pente constante) en un nombre de pas configurable (4 par défaut). Les plages de transition ne doivent pas se chevaucher (durée ≤ écart minimal entre les deux heures).</li>
+<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Seule la montée nuit→jour (consigne basse vers consigne haute) s'effectue en rampe : plage de durée configurable (3 h par défaut) centrée sur l'heure de passage, avec des paliers réguliers à pente constante (4 par défaut). Le passage jour→nuit (consigne haute vers consigne basse) est direct, sans rampe : le chauffage est coupé et l'inertie thermique du logement assure la descente progressive. La rampe de montée ne doit pas déborder sur le passage jour→nuit.</li>
 <li><b>Température intérieure demandée (°C)</b> : consigne utilisée par le MPC en mode Régulation (5 à 30 °C).</li>
 <li><b>Commande max (%)</b> : plafond appliqué à la commande calculée par le MPC (0 à 100 %).</li>
 <li><b>Mode de commande</b> : mode ERS envoyé avec la commande automatique (Régulation ou Jour/Nuit) : ECO (0, défaut), CONFORT (3) ou HORS GEL (4). Chaque mode utilise ses propres constante chauffage, gain K_h et gain K_o.</li>
@@ -357,6 +350,6 @@ w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</
 </div>
 </div>
 </div>
-<script src="/app.js?v=6"></script>
+<script src="/app.js?v=7"></script>
 </body>
 </html>

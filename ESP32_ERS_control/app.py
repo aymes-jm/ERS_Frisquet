@@ -150,7 +150,8 @@ wind_speed_unit = "m/s"
 # consigne unique) ou "day_night" (régulation MPC jour/nuit).
 control_mode = "auto"
 auto_mode = 0            # mode de commande auto : 0=ECO, 3=CONFORT, 4=HORS GEL
-# Mode Jour/Nuit : consignes, heures UTC de changement, transition centrée
+# Mode Jour/Nuit : consignes, heures UTC de changement, rampe de montée
+# centrée sur le passage nuit→jour ; passage jour→nuit direct (sans rampe).
 dn_day_setpoint_c = 20.0
 dn_night_setpoint_c = 17.0
 dn_day_start_min = 7 * 60    # passage nuit -> jour (07:00 UTC)
@@ -1072,7 +1073,10 @@ def _dn_max_transition_h(day_min, night_min):
     gap = (night_min - day_min) % 1440
     if gap == 0:
         return 0.0
-    return min(gap, 1440 - gap) / 60.0
+    max_h = 2.0 * min(gap, 1440 - gap) / 60.0
+    if max_h > 12.0:
+        max_h = 12.0
+    return max_h
 
 
 def _dn_schedule_valid(day_min, night_min, transition_h):
@@ -1081,14 +1085,16 @@ def _dn_schedule_valid(day_min, night_min, transition_h):
     gap = (night_min - day_min) % 1440
     if gap == 0:
         return False
-    return transition_h <= min(gap, 1440 - gap) / 60.0 + 1e-9
+    return transition_h <= 2.0 * min(gap, 1440 - gap) / 60.0 + 1e-9
 
 
 def day_night_setpoint_for(now_sec):
     """Consigne Jour/Nuit à un instant donné (secondes depuis minuit UTC).
 
-    La transition de durée D est centrée sur l'heure de changement ; elle
-    comporte N pas de durée D/N, à pente constante (escalier régulier).
+    La montée nuit→jour de durée D est centrée sur l'heure de changement ;
+    elle comporte N pas de durée D/N, à pente constante (escalier régulier).
+    Le passage jour→nuit est direct (sans rampe) : le chauffage est coupé et
+    l'inertie thermique du logement assure la descente progressive.
     Retourne (consigne_°C, phase).
     """
     try:
@@ -1108,16 +1114,7 @@ def day_night_setpoint_for(now_sec):
     d_day = (now_sec - day_s) % 86400
     if d_day >= 43200:
         d_day -= 86400
-    d_night = (now_sec - night_s) % 86400
-    if d_night >= 43200:
-        d_night -= 86400
     in_day = dur_s > 0 and (-half <= d_day < half)
-    in_night = dur_s > 0 and (-half <= d_night < half)
-    if in_day and in_night:
-        if abs(d_day) <= abs(d_night):
-            in_night = False
-        else:
-            in_day = False
     if in_day:
         progress = (d_day + half) / dur_s
         idx = int(progress * n_steps)
@@ -1127,15 +1124,6 @@ def day_night_setpoint_for(now_sec):
             idx = n_steps - 1
         sp = night_sp + (day_sp - night_sp) * idx / float(n_steps)
         return sp, "transition nuit\u2192jour"
-    if in_night:
-        progress = (d_night + half) / dur_s
-        idx = int(progress * n_steps)
-        if idx < 0:
-            idx = 0
-        if idx >= n_steps:
-            idx = n_steps - 1
-        sp = day_sp + (night_sp - day_sp) * idx / float(n_steps)
-        return sp, "transition jour\u2192nuit"
     if day_s < night_s:
         is_day = day_s <= now_sec < night_s
     else:
@@ -2457,7 +2445,8 @@ def apply_day_night_config(query):
     mpc_status = "Jour/Nuit : en attente"
     auto_msg = (
         "Mode Jour/Nuit activé : jour %.1f °C (passage nuit\u2192jour %s), "
-        "nuit %.1f °C (passage jour\u2192nuit %s), transition %.1f h en %d pas"
+        "nuit %.1f °C (passage jour\u2192nuit %s), rampe montée %.1f h en %d pas "
+        "(descente directe)"
     ) % (
         dn_day_setpoint_c, _fmt_hm(dn_day_start_min),
         dn_night_setpoint_c, _fmt_hm(dn_night_start_min),
@@ -2626,6 +2615,12 @@ def _http_static_plan(route, headers, keep_alive):
           route[5:-3].isdigit()):
         path = "/static" + route + (".gz" if use_gzip else "")
         content_type = "application/javascript; charset=utf-8"
+    elif route == "/etat.js":
+        path = "/static/etat.js.gz" if use_gzip else "/static/etat.js"
+        content_type = "application/javascript; charset=utf-8"
+    elif route == "/etat" or route == "/etat.html":
+        path = "/static/etat.html.gz" if use_gzip else "/static/etat.html"
+        content_type = "text/html; charset=utf-8"
     elif route == "/aide" or route == "/aide.html":
         path = "/static/aide.html.gz" if use_gzip else "/static/aide.html"
         content_type = "text/html; charset=utf-8"

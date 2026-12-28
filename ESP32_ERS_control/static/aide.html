@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Frisquet-ERS-control — Aide</title>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
 <div class="wrap">
@@ -16,7 +16,7 @@
 <li><b>Arrêt</b> : au passage dans ce mode, une commande HORS GEL (4) à 0 % est envoyée (commande logique en deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée. Le mode est conservé au redémarrage (une commande HORS GEL 0 % est alors émise au démarrage).</li>
 <li><b>Manuel</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Le MPC est désactivé ; la commande est envoyée immédiatement puis répétée toutes les 10 min.</li>
 <li><b>Régulation</b> : régulation MPC avec une consigne unique de température intérieure (5 à 30 °C), la commande maximale et le mode de commande ERS choisi.</li>
-<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Chaque changement s'effectue sur une plage de durée configurable (3 h par défaut) centrée sur l'heure de changement ; dans cette plage la consigne évolue par paliers réguliers (pente constante) en un nombre de pas configurable (4 par défaut). Les plages de transition ne doivent pas se chevaucher (durée ≤ écart minimal entre les deux heures).</li>
+<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Seule la montée nuit→jour (consigne basse vers consigne haute) s'effectue en rampe : plage de durée configurable (3 h par défaut) centrée sur l'heure de passage, avec des paliers réguliers à pente constante (4 par défaut). Le passage jour→nuit (consigne haute vers consigne basse) est direct, sans rampe : le chauffage est coupé et l'inertie thermique du logement assure la descente progressive. La rampe de montée ne doit pas déborder sur le passage jour→nuit.</li>
 <li><b>Température intérieure demandée (°C)</b> : consigne utilisée par le MPC en mode Régulation (5 à 30 °C).</li>
 <li><b>Commande max (%)</b> : plafond appliqué à la commande calculée par le MPC (0 à 100 %).</li>
 <li><b>Mode de commande</b> : mode ERS envoyé avec la commande automatique (Régulation ou Jour/Nuit) : ECO (0, défaut), CONFORT (3) ou HORS GEL (4). Chaque mode utilise ses propres constante chauffage, gain K_h et gain K_o.</li>

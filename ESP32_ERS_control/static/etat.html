@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<noscript><meta http-equiv="refresh" content="3"></noscript>
+<title>Frisquet-ERS-control — État</title>
+<link rel="stylesheet" href="/style.css?v=7">
+</head>
+<body>
+<div class="wrap">
+<h1>Frisquet-ERS-control — État</h1>
+<p class="clock">Heure UTC : <span id="utc">--</span></p>
+<p class="sub" style="text-align:center"><a href="/">← Retour au pilotage</a> · <a href="/aide">Explications des paramètres</a></p>
+
+<div class="card">
+<h2>État</h2>
+<p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
+<p class="line">Batterie : <span class="val">OK</span></p>
+<p class="line">Derniers démarrages (du plus récent au plus ancien) :</p>
+<ul class="boot-log" id="boot_log"><li>Aucun démarrage enregistré</li></ul>
+</div>
+
+<div class="card">
+<h2>Mémoire</h2>
+<p class="line">Tas MicroPython : libre <span id="mem_gc_free" class="val">--</span> | alloué <span id="mem_gc_alloc" class="val">--</span></p>
+<p class="line">Tas IDF / WiFi-lwIP : libre <span id="mem_idf_free" class="val">--</span> / <span id="mem_idf_total" class="val">--</span> (<span id="mem_idf_pct" class="val">--</span> libre)</p>
+<p class="line">Plus grand bloc libre : <span id="mem_idf_largest" class="val">--</span> | minimum historique : <span id="mem_idf_min" class="val">--</span></p>
+<p class="sub">Valeurs lues dans /data à chaque rafraîchissement (toutes les 3 s), après collecte mémoire.</p>
+</div>
+
+</div>
+<script src="/etat.js?v=7"></script>
+</body>
+</html>

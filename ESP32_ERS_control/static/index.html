@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <noscript><meta http-equiv="refresh" content="3"></noscript>
 <title>Frisquet-ERS-control</title>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
 <div class="wrap">
 <h1>Frisquet-ERS-control</h1>
 <p class="clock">Heure UTC : <span id="utc">--</span></p>
+<p class="sub" style="text-align:center"><a href="/etat">État et mémoire</a> · <a href="/aide">Explications des paramètres</a></p>
 
 <div class="card summary-card">
 <div class="summary-item"><span class="summary-label">Mode de fonctionnement</span><span id="summary_mode" class="summary-value summary-mode">--</span></div>
@@ -100,14 +101,14 @@
 </div>
 <div class="mode-panel" id="panel-day_night" hidden>
 <h3>Mode Jour/Nuit (régulation MPC à consigne variable)</h3>
-<p class="sub">Les heures de changement sont en UTC. La transition est centrée sur l'heure de changement et évolue par pas à pente constante.</p>
+<p class="sub">Les heures de changement sont en UTC. La montée nuit→jour est centrée sur l'heure de changement et évolue par pas à pente constante ; le passage jour→nuit est direct (sans rampe).</p>
 <form id="form-day_night" method="get" action="/day_night" class="mode-form">
 <label>Consigne jour (°C) : <input id="dn_day_setpoint" name="dn_day_setpoint" type="number" min="5" max="30" step="0.1" value="20.0"></label>
 <label>Consigne nuit (°C) : <input id="dn_night_setpoint" name="dn_night_setpoint" type="number" min="5" max="30" step="0.1" value="17.0"></label>
 <label>Passage nuit→jour (UTC) : <input id="dn_day_start" name="dn_day_start" type="time" value="07:00"></label>
 <label>Passage jour→nuit (UTC) : <input id="dn_night_start" name="dn_night_start" type="time" value="22:00"></label>
-<label>Durée transition (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
-<label>Nombre de pas : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
+<label>Durée rampe nuit→jour (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
+<label>Nombre de pas de la rampe : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
 <label>Commande max (%) : <input id="dn_max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
 <label>Mode de commande ERS : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
 <div class="btn-row">
@@ -256,20 +257,11 @@
 <p class="sub" id="est_samples">Échantillons : chauffage 0 (en cours), extérieur 0 (en cours) — minimum 12 par estimation.</p>
 </div>
 
-<div class="card">
-<h2>État</h2>
-<p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
-<p class="line">Batterie : <span class="val">OK</span></p>
-<p class="line">Derniers démarrages (du plus récent au plus ancien) :</p>
-<ul class="boot-log" id="boot_log"><li>Aucun démarrage enregistré</li></ul>
 </div>
-
-<p class="sub"><a href="/aide">Explications des paramètres</a></p>
-</div>
-<script src="/app_0.js?v=6"></script>
-<script src="/app_1.js?v=6"></script>
-<script src="/app_2.js?v=6"></script>
-<script src="/app_3.js?v=6"></script>
-<script src="/app_4.js?v=6"></script>
+<script src="/app_0.js?v=7"></script>
+<script src="/app_1.js?v=7"></script>
+<script src="/app_2.js?v=7"></script>
+<script src="/app_3.js?v=7"></script>
+<script src="/app_4.js?v=7"></script>
 </body>
 </html>

@@ -14,14 +14,15 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `ers_tx.py` — émetteur ERS RMT GPIO5 (16 octets, ID `0x759F`, demi-bit
   825 µs), groupes de 3 trames espacées de 250 ms.
 - `umqtt/simple.py`, `umqtt/__init__.py` — client MQTT MicroPython.
-- `static/index.template.html`, `static/index.html`, `static/aide.html`,
-  `static/style.css`, `static/app.js` et `static/app_0.js` … `static/app_4.js`
-  (+ `.gz`) — page web statique `Frisquet-ERS-control` (remplie via `/data`),
-  graphiques 6 h températures et commande/Tchauffage ; les explications des
-  paramètres sont servies séparément par `/aide`. `build_static.py` génère la
-  page principale allégée et découpe le JavaScript en petits fichiers
-  séquentiels pour que chaque réponse HTTP reste petite (les routes `/style.css`
-  et `/app.js` restent disponibles en repli).
+- `static/index.template.html`, `static/index.html`, `static/etat.template.html`,
+  `static/etat.html`, `static/etat.js`, `static/aide.html`, `static/style.css`,
+  `static/app.js` et `static/app_0.js` … `static/app_4.js` (+ `.gz`) — page web
+  statique `Frisquet-ERS-control` (remplie via `/data`), graphiques 6 h
+  températures et commande/Tchauffage, page séparée `/etat` pour l'état, les
+  démarrages et la mémoire, et explications des paramètres sur `/aide`.
+  `build_static.py` génère la page principale allégée et découpe le JavaScript
+  en petits fichiers séquentiels pour que chaque réponse HTTP reste petite (les
+  routes `/style.css` et `/app.js` restent disponibles en repli).
 - `main.py`, `wifi_boot.py` — initialisation WiFi avant chargement de `app`
   (préserve la mémoire du driver WiFi sur ESP32), puis lancement de `app`.
 - `build_strings.py` — prépare la compilation de `app.py` pour l'ESP32 : les
@@ -58,7 +59,7 @@ Le mode courant est persisté dans `/config.json` (clé `control_mode`) :
 | **Arrêt** | `stop` | Au passage dans ce mode (ou au démarrage si le mode était déjà Arrêt), une commande logique **HORS GEL (4) à 0 %** est émise en deux groupes ERS, puis **plus aucune commande** n'est envoyée : ni auto-répétition, ni commande périodique, ni failsafe. |
 | **Manuel** | `manual` | Commande ERS immédiate (mode ECO/CONFORT/HORS GEL + consigne 0–100 %), MPC désactivé, auto-répétition toutes les 10 min. |
 | **Régulation** | `auto` | Régulation MPC avec une consigne unique de température intérieure. |
-| **Jour/Nuit** | `day_night` | Régulation MPC avec consigne jour et consigne nuit ; les changements s'effectuent sur une plage de transition centrée sur l'heure de changement, par pas à pente constante. |
+| **Jour/Nuit** | `day_night` | Régulation MPC avec consigne jour et consigne nuit ; la montée nuit→jour s'effectue en rampe centrée (paliers à pente constante), le passage jour→nuit est direct sans rampe. |
 
 ### Sécurité automatique (onglet Sécurité)
 
@@ -92,17 +93,21 @@ Paramètres persistés dans `/config.json` et modifiables via `/day_night` ou
 | `dn_night_setpoint` | 17,0 °C | 5–30 °C : consigne de nuit |
 | `dn_day_start` | `07:00` | Passage nuit → jour, format `HH:MM` **UTC** |
 | `dn_night_start` | `22:00` | Passage jour → nuit, format `HH:MM` **UTC** |
-| `dn_transition_h` | 3,0 h | 0,5–12 h : durée totale de la transition |
-| `dn_steps` | 4 | 1–24 : nombre de paliers dans la transition |
+| `dn_transition_h` | 3,0 h | 0,5–12 h : durée de la rampe de montée nuit → jour |
+| `dn_steps` | 4 | 1–24 : nombre de paliers dans la rampe de montée |
 
-Chaque transition de durée `D` est centrée sur l'heure de changement : elle
-commence à `heure - D/2` et se termine à `heure + D/2`. Elle comporte
-`dn_steps` paliers égaux de durée `D / dn_steps`, la consigne évoluant par pas
-égaux à pente constante entre la consigne nuit et la consigne jour (ou
-inversement). Hors transition, la consigne est celle du jour ou de la nuit
-selon l'heure. Les deux plages centrées ne doivent pas se chevaucher : la
-durée de transition doit être inférieure ou égale à l'écart minimal entre les
-deux heures de passage (une configuration invalide est refusée avec un
+Seule la **montée nuit → jour** (consigne basse vers consigne haute) s'effectue
+en rampe de durée `D` centrée sur l'heure de passage : elle commence à
+`heure - D/2` et se termine à `heure + D/2`, avec `dn_steps` paliers égaux de
+durée `D / dn_steps` et une consigne évoluant par pas égaux à pente constante
+entre la consigne nuit et la consigne jour. Le **passage jour → nuit**
+(consigne haute vers consigne basse) est **direct, sans rampe** : à l'heure
+`dn_night_start`, la consigne passe immédiatement à la consigne nuit ; le
+chauffage est alors coupé et l'inertie thermique du logement impose la
+descente progressive de la température. La rampe de montée ne doit pas
+déborder sur le passage jour → nuit : sa demi-durée `D/2` doit rester
+inférieure ou égale à l'écart minimal entre les deux heures de passage (dans
+la limite globale de 12 h ; une configuration invalide est refusée avec un
 message d'erreur ; une configuration persistée invalide retombe sur les
 défauts). Les heures étant en UTC, tenir compte du décalage saisonnier pour
 l'heure locale. Le mode Jour/Nuit utilise le même MPC, la même commande
@@ -257,8 +262,8 @@ de commande, 24 pas de retard) sont figés dans le code.
   deepsleep ou inconnue).
 - L'heure UTC du redémarrage est calculée rétroactivement à partir de
   l'uptime dès que le NTP est synchronisé, puis persistée dans `/boots.json`.
-- L'historique est exposé dans `/data` (`boot_log`) et affiché dans la carte
-  **État** de la page web.
+- L'historique est exposé dans `/data` (`boot_log`) et affiché sur la page
+  **État** (`/etat`), avec l'état mémoire courant.
 - `machine.WDT` (20 s) réarme la boucle principale et redémarre l'ESP32 en cas
   de blocage. Le ping MQTT est envoyé en mode non bloquant pour ne jamais
   geler la boucle même quand le tampon lwIP est saturé par un client web lent
@@ -307,9 +312,10 @@ Routes d'authentification :
   Jour/Nuit, carte « Mode de fonctionnement » avec sélection par boutons
   radios (Arrêt, Manuel, Régulation, Jour/Nuit) n'affichant que le formulaire
   du mode choisi et des boutons d'application alignés avec leur état
-  `standby` / `en cours` / `appliqué`, configuration MPC, deux graphiques 6 h
-  et description complète des modes, des paramètres, du modèle comportemental
-  et de la loi de commande MPC. Les soumissions AJAX des formulaires de mode
+  `standby` / `en cours` / `appliqué`, configuration MPC et deux graphiques
+  6 h. Les liens en haut de page mènent à `/etat` (état, démarrages et
+  mémoire) et `/aide` (explications des modes, paramètres et modèle MPC). Les
+  soumissions AJAX des formulaires de mode
   envoient l'en-tête `X-Requested-With: fetch` et reçoivent une réponse JSON
   courte `{"ok":true}` ou `{"ok":false}` (sans redirection ni rechargement de
   page) avec un délai maximal côté navigateur (corps de réponse compris) pour
@@ -368,6 +374,9 @@ Routes d'authentification :
   `standby` après 5 s ; retour à `standby` en cas d'erreur ou de délai
   réseau dépassé). Les réglages de sécurité se trouvent dans l'onglet
   **Sécurité** de la carte des paramètres administrateur.
+- `/etat` : page statique dédiée à l'état (`err`, batterie, historique des
+  démarrages) et à la mémoire (`gc_free`, `gc_alloc`, `idf_total`, `idf_free`,
+  `idf_largest`, `idf_min`), rafraîchie toutes les 3 s via `/data`.
 - `/data` : état JSON temps réel (capteurs, `control_mode`, statut MPC,
   commande active, `Tchauffage` estimé, indicateur `is_admin`, estimations
   `estim.heat` / `estim.text` avec incertitudes, et pour les nouveaux modes :
@@ -380,8 +389,8 @@ Routes d'authentification :
   ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
   à 0 %.
-- `/style.css`, `/app.js`, `/app_0.js` … `/app_4.js`, `/aide` (et `.gz`) :
-  ressources statiques compressées.
+- `/style.css`, `/app.js`, `/app_0.js` … `/app_4.js`, `/etat.js`, `/aide`,
+  `/etat` (et `.gz`) : ressources statiques compressées.
 
 ## Flash
 
@@ -402,6 +411,6 @@ La logique Python peut être testée sur PC avec des modules `machine`,
 `network`, `ntptime` et `ers_tx` simulés : calcul MPC (modes complet/réduit,
 bornes, retard), construction des JSON/page, persistance `/config.json`,
 péremption capteurs, envoi HORS GEL 0 % à la perte de `Tint`, reprise MPC,
-periodicité 10 min, auto-répétition manuelle, planning Jour/Nuit (paliers,
-transitions centrées, chevauchement), mode Arrêt (exactement deux groupes
-HORS GEL 0 % puis silence) et routes admin.
+periodicité 10 min, auto-répétition manuelle, planning Jour/Nuit (rampe de
+montée en paliers, descente directe, bornes de durée), mode Arrêt (exactement
+deux groupes HORS GEL 0 % puis silence) et routes admin.

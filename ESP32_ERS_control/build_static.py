@@ -4,7 +4,8 @@
 La page principale est légère (sans le long texte d'explications), référence
 style.css séparément, et le JavaScript est découpé en plusieurs petits
 fichiers : chaque réponse HTTP reste petite pour ne pas saturer le tas lwIP
-de l'ESP32 avec un client lent/WAN. Les explications sont servies par /aide.
+de l'ESP32 avec un client lent/WAN. Les explications sont servies par /aide
+et la section État/mémoire par /etat.
 """
 import gzip
 import re
@@ -86,13 +87,12 @@ def main():
     start = template.index('<div class="card">\n<h2>Explications des paramètres</h2>')
     tail = template.index('</div>\n<script src=', start)
     explain_card = template[start:tail]
-    page = (template[:start]
-            + '<p class="sub"><a href="/aide">Explications des paramètres</a></p>\n'
-            + template[tail:])
+    page = template[:start] + template[tail:]
     chunks = split_js_chunks(js)
     tags = "\n".join(
-        '<script src="/app_%d.js?v=6"></script>' % i for i in range(len(chunks)))
-    page = page.replace('<script src="/app.js?v=6"></script>', tags, 1)
+        '<script src="/app_%d.js?v=7"></script>' % i for i in range(len(chunks)))
+    page = re.sub(r'<script src="/app\.js(?:\?v=\d+)?"></script>', tags, page,
+                  count=1)
     (BASE / "index.html").write_text(page, encoding="utf-8")
     for old in BASE.glob("app_*.js*"):
         old.unlink()
@@ -113,7 +113,10 @@ def main():
         + explain_card + '</div>\n</body>\n</html>\n'
     )
     (BASE / "aide.html").write_text(aide, encoding="utf-8")
-    for name in ("index.html", "aide.html", "app.js", "style.css"):
+    etat_tpl = (BASE / "etat.template.html").read_text(encoding="utf-8")
+    (BASE / "etat.html").write_text(etat_tpl, encoding="utf-8")
+    for name in ("index.html", "aide.html", "etat.html", "app.js", "etat.js",
+                 "style.css"):
         data = (BASE / name).read_bytes()
         (BASE / (name + ".gz")).write_bytes(gzip.compress(data, 9, mtime=0))
     print("Static assets generated in", BASE, "(%d JS chunks)" % len(chunks))
