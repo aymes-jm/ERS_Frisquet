@@ -56,7 +56,7 @@ MQTT_PING_MS = 20000
 HISTORY_WINDOW_MS = 6 * 3600 * 1000
 HISTORY_SAMPLE_MS = 30000
 HISTORY_MAX_SAMPLES = HISTORY_WINDOW_MS // HISTORY_SAMPLE_MS + 2
-HISTORY_CHUNK = 60
+HISTORY_CHUNK = 120
 TEMP_SENTINEL = -32768
 CMD_SENTINEL = -32768
 
@@ -75,9 +75,16 @@ SESSION_TTL_MS = 12 * 3600 * 1000
 MAX_SESSIONS = 4
 PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
-# Délai maximal sans progression lors d'un envoi HTTP non bloquant.
-# Un client disparu ne doit pas geler le serveur web plus d'une seconde.
-HTTP_SEND_STALL_MS = 1200
+# Serveur HTTP non bloquant multi-clients (une seule tâche, aucun client ne
+# doit geler les autres ni la boucle principale).
+HTTP_MAX_CLIENTS = 5
+HTTP_READ_TIMEOUT_MS = 600
+HTTP_IDLE_TIMEOUT_MS = 10000
+HTTP_WRITE_STALL_MS = 5000
+HTTP_CHUNK = 256
+HTTP_TX_INTERVAL_MS = 15
+HTTP_MAX_HEAD = 8192
+HTTP_MAX_BODY = 4096
 
 # Découverte automatique par mDNS : http://frisquet-ers-control.local/
 MDNS_HOSTNAME = "frisquet-ers-control"
@@ -2174,110 +2181,251 @@ def send_ers_group(mode, setpoint):
             ers_tx.resume_wifi(wifi_state, WIFI_SSID, WIFI_PASSWORD)
 
 
-def send_http_redirect(conn, extra_headers=""):
+def _http_status_response(status, content_type, body, extra_headers="",
+                          keep_alive=True, cache_control="no-store"):
+    conn_hdr = "keep-alive" if keep_alive else "close"
+    header = (
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %d\r\n"
+        "%s"
+        "%s"
+        "Connection: %s\r\n\r\n"
+        % (status, content_type, len(body),
+           ("Cache-Control: %s\r\n" % cache_control) if cache_control else "",
+           extra_headers, conn_hdr)
+    )
+    return header.encode("utf-8") + body
+
+
+def _http_json_response(status, json_text, extra_headers="", keep_alive=True):
+    return _http_status_response(
+        status, "application/json; charset=utf-8", json_text.encode("utf-8"),
+        extra_headers, keep_alive)
+
+
+def _http_redirect_response(keep_alive=True, extra_headers=""):
     body = b"Commande enregistree"
+    conn_hdr = "keep-alive" if keep_alive else "close"
     header = (
         "HTTP/1.1 303 See Other\r\n"
         "Location: /\r\n"
         "Content-Type: text/plain; charset=utf-8\r\n"
         "Content-Length: %d\r\n"
         "%s"
-        "Connection: close\r\n\r\n" % (len(body), extra_headers)
+        "Connection: %s\r\n\r\n" % (len(body), extra_headers, conn_hdr)
     )
-    send_http_data(conn, header.encode("utf-8") + body, 512)
+    return header.encode("utf-8") + body
 
 
-def send_action_response(conn, ajax, ok=True, extra_headers=""):
+def _http_action_response(ajax, ok, keep_alive=True, extra_headers=""):
     if ajax:
-        send_http_json(conn, "200 OK",
-                       '{"ok":true}' if ok else '{"ok":false}',
-                       extra_headers)
+        return _http_json_response(
+            "200 OK", '{"ok":true}' if ok else '{"ok":false}',
+            extra_headers, keep_alive)
+    return _http_redirect_response(keep_alive, extra_headers)
+
+
+def _http_open_static(path):
+    return open(path, "rb")
+
+
+def _http_static_plan(route, headers, keep_alive):
+    use_gzip = "gzip" in headers.get("accept-encoding", "").lower()
+    if route == "/style.css":
+        path = "/static/style.css.gz" if use_gzip else "/static/style.css"
+        content_type = "text/css; charset=utf-8"
+    elif route == "/app.js":
+        path = "/static/app.js.gz" if use_gzip else "/static/app.js"
+        content_type = "application/javascript; charset=utf-8"
     else:
-        send_http_redirect(conn, extra_headers)
-
-
-def send_http_json(conn, status, json_text, extra_headers=""):
-    body = json_text.encode("utf-8")
+        path = "/static/index.html.gz" if use_gzip else "/static/index.html"
+        content_type = "text/html; charset=utf-8"
+    try:
+        file_size = int(os.stat(path)[6])
+    except Exception:
+        return _http_status_response(
+            "200 OK", content_type, b"", "", keep_alive)
+    header_extra = "Content-Encoding: gzip\r\n" if use_gzip else ""
+    conn_hdr = "keep-alive" if keep_alive else "close"
     header = (
-        "HTTP/1.1 %s\r\n"
-        "Content-Type: application/json; charset=utf-8\r\n"
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: %s\r\n"
         "Content-Length: %d\r\n"
         "Cache-Control: no-store\r\n"
         "%s"
-        "Connection: close\r\n\r\n" % (status, len(body), extra_headers)
+        "Connection: %s\r\n\r\n"
+        % (content_type, file_size, header_extra, conn_hdr)
     )
-    send_http_data(conn, header.encode("utf-8") + body, 512)
+    return (header.encode("utf-8"), path, file_size)
 
 
-def _send_http_bytes(conn, data, chunk_size=512):
-    n = len(data)
-    pos = 0
-    stall_ms = HTTP_SEND_STALL_MS
-    deadline = time.ticks_add(time.ticks_ms(), stall_ms)
-    while pos < n:
-        try:
-            sent = conn.send(data[pos:pos + chunk_size])
-        except OSError as e:
-            # Seul EAGAIN (11) est transitoire ; une connexion fermée ou
-            # cassée doit abandonner immédiatement pour ne pas geler le serveur.
-            err = e.args[0] if e.args else 0
-            if err != 11:
-                raise
-            sent = 0
-        if sent and sent > 0:
-            pos += sent
-            deadline = time.ticks_add(time.ticks_ms(), stall_ms)
-        else:
-            if time.ticks_diff(time.ticks_ms(), deadline) > 0:
-                raise OSError(110)  # ETIMEDOUT
-            time.sleep_ms(5)
-
-
-def send_http_data(conn, data, chunk_size=256):
-    """Envoi non bloquant avec reprise : laisse la pile WiFi/lwIP progresser."""
-    conn.setblocking(False)
-    _send_http_bytes(conn, data, chunk_size)
-
-
-def send_http_file(conn, header_bytes, path, chunk_size=512):
-    """Envoie un fichier statique par petits blocs sans le charger en RAM."""
-    gc.collect()
-    conn.setblocking(False)
-    _send_http_bytes(conn, header_bytes, chunk_size)
-    with open(path, "rb") as fh:
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
-            _send_http_bytes(conn, chunk, chunk_size)
-
-
-def _read_http_request(conn):
-    # Délai court : les connexions de préconnexion du navigateur (sans
-    # requête) ne doivent pas bloquer le serveur mono-tâche.
-    conn.settimeout(0.2)
-    try:
-        data = conn.recv(1024)
-    except Exception:
-        return None
-    if not data:
-        return None
-    while b"\r\n\r\n" not in data and len(data) < 4096:
-        try:
-            chunk = conn.recv(1024)
-        except Exception:
-            break
-        if not chunk:
-            break
-        data += chunk
-    sep = data.find(b"\r\n\r\n")
-    if sep < 0:
-        head_bytes = data
-        body_bytes = b""
+def _http_dispatch(method, path, headers, body_text, keep_alive):
+    if "?" in path:
+        route, query = path.split("?", 1)
     else:
-        head_bytes = data[:sep]
-        body_bytes = data[sep + 4:]
-    head_text = head_bytes.decode("utf-8", "replace")
+        route, query = path, ""
+
+    cookie_token = _extract_cookie(headers.get("cookie", ""),
+                                   SESSION_COOKIE_NAME)
+    is_admin = _session_valid(cookie_token)
+
+    if route == "/login":
+        if method != "POST":
+            return _http_json_response(
+                "405 Method Not Allowed", '{"ok":false,"error":"POST requis"}',
+                "", keep_alive)
+        params = parse_query(body_text)
+        if _password_ok(params.get("password")):
+            token = _create_session()
+            return _http_json_response(
+                "200 OK", '{"ok":true}', _auth_cookie_header(token),
+                keep_alive)
+        return _http_json_response(
+            "401 Unauthorized",
+            '{"ok":false,"error":"Mot de passe incorrect"}', "", keep_alive)
+    if route == "/logout":
+        _destroy_session(cookie_token)
+        return _http_redirect_response(keep_alive, _auth_cookie_header("", 0))
+    if route == "/password":
+        if not is_admin:
+            return _http_json_response(
+                "403 Forbidden",
+                '{"ok":false,"error":"Administrateur requis"}', "", keep_alive)
+        if method != "POST":
+            return _http_json_response(
+                "405 Method Not Allowed", '{"ok":false,"error":"POST requis"}',
+                "", keep_alive)
+        params = parse_query(body_text)
+        new_pw = params.get("new_password")
+        if (new_pw is None or len(new_pw) < 1 or
+                len(new_pw) > PASSWORD_MAX_LEN):
+            return _http_json_response(
+                "400 Bad Request",
+                '{"ok":false,"error":"Mot de passe invalide (1..64 caracteres)"}',
+                "", keep_alive)
+        web_password = new_pw
+        save_config()
+        _invalidate_sessions_except(cookie_token)
+        return _http_json_response(
+            "200 OK", '{"ok":true}', "", keep_alive)
+
+    if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config"):
+        if not is_admin:
+            return _http_json_response(
+                "403 Forbidden",
+                '{"ok":false,"error":"Administrateur requis"}', "", keep_alive)
+
+    ajax = headers.get("x-requested-with", "").lower() == "fetch"
+    if route == "/cmd" or route == "/manual":
+        ok = schedule_command(query)
+        return _http_action_response(ajax, ok, keep_alive)
+    if route == "/auto":
+        ok = apply_auto_config(query)
+        return _http_action_response(ajax, ok, keep_alive)
+    if route == "/day_night":
+        ok = apply_day_night_config(query)
+        return _http_action_response(ajax, ok, keep_alive)
+    if route == "/stop":
+        enter_stop_mode()
+        return _http_action_response(ajax, True, keep_alive)
+    if route == "/config":
+        ok = apply_mpc_config(query)
+        return _http_action_response(ajax, ok, keep_alive)
+
+    if route == "/favicon.ico":
+        return _http_status_response(
+            "204 No Content", "text/plain", b"", "", keep_alive)
+
+    if route == "/data":
+        body_bytes = build_data_json(is_admin).encode("utf-8")
+        return _http_status_response(
+            "200 OK", "application/json; charset=utf-8", body_bytes,
+            "", keep_alive)
+    if route == "/history":
+        part = 0
+        if query:
+            for item in query.split("&"):
+                if item.startswith("p="):
+                    try:
+                        part = int(item[2:])
+                    except Exception:
+                        part = 0
+        gc.collect()
+        body_bytes = build_history_json(part).encode("utf-8")
+        return _http_status_response(
+            "200 OK", "application/json; charset=utf-8", body_bytes,
+            "", keep_alive)
+    return _http_static_plan(route, headers, keep_alive)
+
+
+class _HttpConn:
+    pass
+
+
+_http_clients = []
+
+
+def _http_drop(c):
+    f = c.file
+    if f is not None:
+        try:
+            f.close()
+        except Exception:
+            pass
+        c.file = None
+    try:
+        c.conn.close()
+    except Exception:
+        pass
+    c.closed = True
+
+
+def _http_begin_response(c, plan, keep_alive, now):
+    if plan.__class__ is tuple:
+        c.hdr = plan[0]
+        c.file = _http_open_static(plan[1])
+    else:
+        c.hdr = plan
+        c.file = None
+    c.hdr_pos = 0
+    c.file_chunk = None
+    c.file_chunk_pos = 0
+    c.keep_alive = keep_alive
+    c.state = 1
+    c.next_tx_ms = 0
+    c.wdeadline = time.ticks_add(now, HTTP_WRITE_STALL_MS)
+
+
+def _http_read_step(c, now):
+    if time.ticks_diff(now, c.deadline) >= 0:
+        _http_drop(c)
+        return True
+    try:
+        data = c.conn.recv(1024)
+    except OSError as e:
+        err = e.args[0] if e.args else 0
+        if err == 11:
+            return False
+        raise
+    if data is None:
+        return False
+    if not data:
+        _http_drop(c)
+        return True
+    c.buf.extend(data)
+    c.deadline = time.ticks_add(now, HTTP_READ_TIMEOUT_MS)
+
+    sep = c.buf.find(b"\r\n\r\n")
+    if sep < 0:
+        if len(c.buf) > HTTP_MAX_HEAD:
+            _http_drop(c)
+            return True
+        return True
+    if sep > HTTP_MAX_HEAD:
+        _http_drop(c)
+        return True
+    head_text = bytes(c.buf[:sep]).decode("utf-8", "replace")
     lines = head_text.split("\r\n")
     first_line = lines[0] if lines else ""
     headers = {}
@@ -2291,201 +2439,161 @@ def _read_http_request(conn):
         cl = 0
     if cl < 0:
         cl = 0
-    if cl > 4096:
-        cl = 4096
-    while len(body_bytes) < cl:
-        try:
-            chunk = conn.recv(cl - len(body_bytes))
-        except Exception:
-            break
+    if cl > HTTP_MAX_BODY:
+        _http_drop(c)
+        return True
+    body_start = sep + 4
+    if len(c.buf) - body_start < cl:
+        if len(c.buf) > HTTP_MAX_HEAD + HTTP_MAX_BODY:
+            _http_drop(c)
+            return True
+        return True
+    body_bytes = bytes(c.buf[body_start:body_start + cl])
+    body_text = body_bytes.decode("utf-8", "replace") if cl > 0 else ""
+    c.buf = bytearray()
+
+    parts = first_line.split()
+    method = parts[0].upper() if len(parts) > 0 else "GET"
+    path = parts[1] if len(parts) > 1 else "/"
+    proto = parts[2].upper() if len(parts) > 2 else "HTTP/1.1"
+    req_conn = headers.get("connection", "").lower()
+    if proto == "HTTP/1.0":
+        keep_alive = req_conn == "keep-alive"
+    else:
+        keep_alive = req_conn != "close"
+    plan = _http_dispatch(method, path, headers, body_text, keep_alive)
+    _http_begin_response(c, plan, keep_alive, now)
+    return True
+
+
+def _http_write_step(c, now):
+    if time.ticks_diff(now, c.wdeadline) >= 0:
+        _http_drop(c)
+        return True
+    progressed = False
+    if c.hdr_pos < len(c.hdr):
+        piece = c.hdr[c.hdr_pos:c.hdr_pos + HTTP_CHUNK]
+        kind = 0
+    elif c.file is not None:
+        chunk = c.file_chunk
+        if chunk is None or c.file_chunk_pos >= len(chunk):
+            chunk = c.file.read(HTTP_CHUNK)
+            c.file_chunk = chunk
+            c.file_chunk_pos = 0
         if not chunk:
-            break
-        body_bytes += chunk
-    body_text = ""
-    if cl > 0:
+            try:
+                c.file.close()
+            except Exception:
+                pass
+            c.file = None
+            c.file_chunk = None
+            return True
+        piece = chunk[c.file_chunk_pos:]
+        kind = 1
+    else:
+        piece = None
+        kind = 2
+    if piece is not None:
         try:
-            body_text = body_bytes[:cl].decode("utf-8", "replace")
-        except Exception:
-            body_text = ""
-    return first_line, headers, body_text
+            sent = c.conn.send(piece)
+        except OSError as e:
+            err = e.args[0] if e.args else 0
+            if err == 11:
+                sent = 0
+            else:
+                raise
+        if sent and sent > 0:
+            progressed = True
+            if kind == 0:
+                c.hdr_pos += sent
+            else:
+                c.file_chunk_pos += sent
+            c.wdeadline = time.ticks_add(now, HTTP_WRITE_STALL_MS)
+            c.next_tx_ms = time.ticks_add(now, HTTP_TX_INTERVAL_MS)
+    if c.hdr_pos >= len(c.hdr) and c.file is None:
+        if c.keep_alive:
+            c.state = 0
+            c.buf = bytearray()
+            c.deadline = time.ticks_add(now, HTTP_IDLE_TIMEOUT_MS)
+            c.hdr = b""
+            c.hdr_pos = 0
+            c.file_chunk = None
+            c.file_chunk_pos = 0
+            c.keep_alive = False
+        else:
+            _http_drop(c)
+        return True
+    return progressed
 
 
 def handle_http(srv):
-    global web_password
-    try:
-        conn, addr = srv.accept()
-    except OSError:
-        return
-    try:
-        req = _read_http_request(conn)
-        if req is None:
-            # Connexion de préconnexion (navigateur) sans requête : ne rien envoyer
-            return
-        first_line, headers, body_text = req
-        conn.settimeout(2.0)
-        parts = first_line.split()
-        method = parts[0].upper() if len(parts) > 0 else "GET"
-        path = parts[1] if len(parts) > 1 else "/"
-        if "?" in path:
-            route, query = path.split("?", 1)
-        else:
-            route, query = path, ""
-
-        cookie_token = _extract_cookie(headers.get("cookie", ""),
-                                       SESSION_COOKIE_NAME)
-        is_admin = _session_valid(cookie_token)
-
-        if route == "/login":
-            if method != "POST":
-                send_http_json(conn, "405 Method Not Allowed",
-                               '{"ok":false,"error":"POST requis"}')
-                return
-            params = parse_query(body_text)
-            if _password_ok(params.get("password")):
-                token = _create_session()
-                send_http_json(conn, "200 OK", '{"ok":true}',
-                               _auth_cookie_header(token))
-            else:
-                send_http_json(conn, "401 Unauthorized",
-                               '{"ok":false,"error":"Mot de passe incorrect"}')
-            return
-        if route == "/logout":
-            _destroy_session(cookie_token)
-            send_http_redirect(conn, _auth_cookie_header("", 0))
-            return
-        if route == "/password":
-            if not is_admin:
-                send_http_json(conn, "403 Forbidden",
-                               '{"ok":false,"error":"Administrateur requis"}')
-                return
-            if method != "POST":
-                send_http_json(conn, "405 Method Not Allowed",
-                               '{"ok":false,"error":"POST requis"}')
-                return
-            params = parse_query(body_text)
-            new_pw = params.get("new_password")
-            if (new_pw is None or len(new_pw) < 1 or
-                    len(new_pw) > PASSWORD_MAX_LEN):
-                send_http_json(
-                    conn, "400 Bad Request",
-                    '{"ok":false,"error":"Mot de passe invalide (1..64 caracteres)"}')
-                return
-            web_password = new_pw
-            save_config()
-            _invalidate_sessions_except(cookie_token)
-            send_http_json(conn, "200 OK", '{"ok":true}')
-            return
-
-        if route in ("/cmd", "/manual", "/auto", "/day_night", "/stop", "/config"):
-            if not is_admin:
-                send_http_json(conn, "403 Forbidden",
-                               '{"ok":false,"error":"Administrateur requis"}')
-                return
-
-        ajax = headers.get("x-requested-with", "").lower() == "fetch"
-        if route == "/cmd" or route == "/manual":
-            ok = schedule_command(query)
-            send_action_response(conn, ajax, ok)
-            return
-        if route == "/auto":
-            ok = apply_auto_config(query)
-            send_action_response(conn, ajax, ok)
-            return
-        if route == "/day_night":
-            ok = apply_day_night_config(query)
-            send_action_response(conn, ajax, ok)
-            return
-        if route == "/stop":
-            enter_stop_mode()
-            send_action_response(conn, ajax, True)
-            return
-        if route == "/config":
-            ok = apply_mpc_config(query)
-            send_action_response(conn, ajax, ok)
-            return
-
-        header_extra = ""
-        cache_control = "no-store"
-        file_path = None
-        file_size = 0
-        if route == "/style.css" or route == "/app.js" or route in ("/", "/index.html") or route not in ("/data", "/history"):
-            use_gzip = "gzip" in headers.get("accept-encoding", "").lower()
-            if route == "/style.css":
-                path = "/static/style.css.gz" if use_gzip else "/static/style.css"
-                content_type = "text/css; charset=utf-8"
-                # Pas de cache long : l'interface doit suivre le firmware.
-                cache_control = "no-store"
-            elif route == "/app.js":
-                path = "/static/app.js.gz" if use_gzip else "/static/app.js"
-                content_type = "application/javascript; charset=utf-8"
-                cache_control = "no-store"
-            else:
-                path = "/static/index.html.gz" if use_gzip else "/static/index.html"
-                content_type = "text/html; charset=utf-8"
-            try:
-                file_size = int(os.stat(path)[6])
-                file_path = path
-            except Exception:
-                body_bytes = b""
-            if use_gzip:
-                header_extra = "Content-Encoding: gzip\r\n"
-        elif route == "/data":
-            body_bytes = build_data_json(is_admin).encode("utf-8")
-            content_type = "application/json; charset=utf-8"
-        else:
-            part = 0
-            if query:
-                for item in query.split("&"):
-                    if item.startswith("p="):
-                        try:
-                            part = int(item[2:])
-                        except Exception:
-                            part = 0
-            gc.collect()
-            body_bytes = build_history_json(part).encode("utf-8")
-            content_type = "application/json; charset=utf-8"
-        if file_path is not None:
-            header = (
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: %s\r\n"
-                "Content-Length: %d\r\n"
-                "Cache-Control: %s\r\n"
-                "%s"
-                "Connection: close\r\n\r\n"
-                % (content_type, file_size, cache_control, header_extra)
-            )
-            send_http_file(conn, header.encode("utf-8"), file_path, 512)
-            return
-        header = (
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: %s\r\n"
-            "Content-Length: %d\r\n"
-            "Cache-Control: %s\r\n"
-            "%s"
-            "Connection: close\r\n\r\n"
-            % (content_type, len(body_bytes), cache_control, header_extra)
-        )
-        response = header.encode("utf-8") + body_bytes
-        # La construction de la page/l'historique et les lectures flash créent
-        # beaucoup d'objets temporaires. Sans collecte ici, le tas système
-        # (lwIP/RMT) reste presque vide pendant l'envoi TCP et les buffers
-        # d'émission ne peuvent plus être alloués (EAGAIN puis timeout).
-        gc.collect()
-        send_http_data(conn, response, 512)
-    except Exception as e:
-        print("HTTP ERR", repr(e))
-    finally:
+    global _http_clients
+    if len(_http_clients) < HTTP_MAX_CLIENTS:
         try:
-            conn.close()
-        except Exception:
-            pass
+            conn, addr = srv.accept()
+        except OSError:
+            conn = None
+        if conn is not None:
+            try:
+                try:
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except Exception:
+                    pass
+                conn.setblocking(False)
+                c = _HttpConn()
+                c.conn = conn
+                c.state = 0
+                c.buf = bytearray()
+                c.deadline = time.ticks_add(time.ticks_ms(),
+                                            HTTP_READ_TIMEOUT_MS)
+                c.keep_alive = False
+                c.hdr = b""
+                c.hdr_pos = 0
+                c.file = None
+                c.file_chunk = None
+                c.file_chunk_pos = 0
+                c.wdeadline = 0
+                c.next_tx_ms = 0
+                c.closed = False
+                _http_clients.append(c)
+            except Exception as e:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                print("HTTP ACCEPT ERR", repr(e))
+    if not _http_clients:
+        return
+    now = time.ticks_ms()
+    for c in list(_http_clients):
+        if c.closed:
+            continue
+        try:
+            if c.state == 0:
+                _http_read_step(c, now)
+                if not c.closed and c.state == 1:
+                    # Envoie immédiatement le premier bloc de la réponse pour
+                    # que les commandes soient confirmées sans attendre le tour
+                    # suivant de la boucle principale (MPC/ERS).
+                    _http_write_step(c, time.ticks_ms())
+            elif time.ticks_diff(now, c.next_tx_ms) >= 0:
+                _http_write_step(c, now)
+        except Exception as e:
+            print("HTTP ERR", repr(e))
+            _http_drop(c)
+    if _http_clients:
+        alive = []
+        for c in _http_clients:
+            if not c.closed:
+                alive.append(c)
+        _http_clients = alive
 
 
 def start_web_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", HTTP_PORT))
-    srv.listen(4)
+    srv.listen(8)
     srv.setblocking(False)
     return srv
 

@@ -182,12 +182,22 @@ function fetchWithTimeout(url,opts,timeoutMs,bodyKind){
     return r;
   }).then(function(v){done();return v;},function(e){done();throw e;});
 }
+var dataEpoch=0;
+var dataChain=Promise.resolve();
+function fetchDataSerial(timeoutMs){
+  function run(){
+    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},timeoutMs||5000,'json');
+  }
+  dataChain=dataChain.then(run,run);
+  return dataChain;
+}
 function refreshData(){
-  fetchWithTimeout('/data',{cache:'no-store'},5000,'json').then(function(res){
+  var epoch=dataEpoch;
+  fetchDataSerial(5000).then(function(res){
     if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
-    applyData(res.body);
+    if(epoch===dataEpoch){applyData(res.body);}
   }).catch(function(){}).then(function(){
-    setTimeout(refreshData,2000);
+    setTimeout(refreshData,5000);
   });
 }
 function formQuery(f){
@@ -212,13 +222,15 @@ function submitForm(kind,form){
       else if(kind==='dn'){dirty.dn=false;}
       else if(kind==='manual'){dirty.manual=false;}
       else if(kind==='config'){dirty.cfg=false;}
+      // Toute requête /data lancée avant la commande est périmée.
+      dataEpoch++;
       // Confirmation immédiate : l'état "appliqué" reste visible même si
       // le rafraîchissement /data échoue juste après.
       setApplyState(kind,'appliqué');
     }else{
       setApplyState(kind,'standby');
     }
-    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000,'json').then(function(dres){
+    return fetchDataSerial(6000).then(function(dres){
       if(!dres.resp.ok){return {actionOk:actionOk,d:null};}
       return {actionOk:actionOk,d:dres.body};
     },function(){
