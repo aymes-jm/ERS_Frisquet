@@ -2187,9 +2187,11 @@ def send_http_redirect(conn, extra_headers=""):
     send_http_data(conn, header.encode("utf-8") + body, 512)
 
 
-def send_action_response(conn, ajax, extra_headers=""):
+def send_action_response(conn, ajax, ok=True, extra_headers=""):
     if ajax:
-        send_http_json(conn, "200 OK", '{"ok":true}', extra_headers)
+        send_http_json(conn, "200 OK",
+                       '{"ok":true}' if ok else '{"ok":false}',
+                       extra_headers)
     else:
         send_http_redirect(conn, extra_headers)
 
@@ -2382,24 +2384,24 @@ def handle_http(srv):
 
         ajax = headers.get("x-requested-with", "").lower() == "fetch"
         if route == "/cmd" or route == "/manual":
-            schedule_command(query)
-            send_action_response(conn, ajax)
+            ok = schedule_command(query)
+            send_action_response(conn, ajax, ok)
             return
         if route == "/auto":
-            apply_auto_config(query)
-            send_action_response(conn, ajax)
+            ok = apply_auto_config(query)
+            send_action_response(conn, ajax, ok)
             return
         if route == "/day_night":
-            apply_day_night_config(query)
-            send_action_response(conn, ajax)
+            ok = apply_day_night_config(query)
+            send_action_response(conn, ajax, ok)
             return
         if route == "/stop":
             enter_stop_mode()
-            send_action_response(conn, ajax)
+            send_action_response(conn, ajax, True)
             return
         if route == "/config":
-            apply_mpc_config(query)
-            send_action_response(conn, ajax)
+            ok = apply_mpc_config(query)
+            send_action_response(conn, ajax, ok)
             return
 
         header_extra = ""

@@ -251,9 +251,11 @@ Routes d'authentification :
   et description complète des modes, des paramètres, du modèle comportemental
   et de la loi de commande MPC. Les soumissions AJAX des formulaires de mode
   envoient l'en-tête `X-Requested-With: fetch` et reçoivent une réponse JSON
-  courte (sans redirection ni rechargement de page) avec un délai maximal
-  côté navigateur (corps de réponse compris) pour ne jamais rester bloqué en
-  `en cours`. Les fichiers `app.js` et `style.css` sont servis en
+  courte `{"ok":true}` ou `{"ok":false}` (sans redirection ni rechargement de
+  page) avec un délai maximal côté navigateur (corps de réponse compris) pour
+  ne jamais rester bloqué en `en cours`. Dès que le serveur accepte l'action,
+  l'état passe immédiatement à `appliqué` (même si le rafraîchissement `/data`
+  qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app.js` et `style.css` sont servis en
   `Cache-Control: no-store` et référencés avec un numéro de version pour que
   le navigateur charge immédiatement l'interface correspondant au firmware.
   Côté ESP32, les envois HTTP non bloquants abandonnent au bout de 1,2 s sans

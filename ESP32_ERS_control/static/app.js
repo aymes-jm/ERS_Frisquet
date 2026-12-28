@@ -204,27 +204,40 @@ function submitForm(kind,form){
   var q=formQuery(form);
   var url=action+(q?('?'+q):'');
   setApplyState(kind,'en cours');
-  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000,'text').then(function(res){
+  fetchWithTimeout(url,{cache:'no-store',credentials:'same-origin',headers:{'X-Requested-With':'fetch'}},7000,'json').then(function(res){
     if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
-    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000,'json');
-  }).then(function(res){
-    if(!res.resp.ok){throw new Error('HTTP '+res.resp.status);}
-    var d=res.body;
+    var actionOk=!(res.body&&res.body.ok===false);
+    if(actionOk){
+      if(kind==='auto'){dirty.auto=false;}
+      else if(kind==='dn'){dirty.dn=false;}
+      else if(kind==='manual'){dirty.manual=false;}
+      else if(kind==='config'){dirty.cfg=false;}
+      // Confirmation immédiate : l'état "appliqué" reste visible même si
+      // le rafraîchissement /data échoue juste après.
+      setApplyState(kind,'appliqué');
+    }else{
+      setApplyState(kind,'standby');
+    }
+    return fetchWithTimeout('/data',{cache:'no-store',credentials:'same-origin'},6000,'json').then(function(dres){
+      if(!dres.resp.ok){return {actionOk:actionOk,d:null};}
+      return {actionOk:actionOk,d:dres.body};
+    },function(){
+      return {actionOk:actionOk,d:null};
+    });
+  }).then(function(r){
+    if(!r.d){return;}
+    var d=r.d;
     var ok;
     if(kind==='auto'){
-      ok=(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
-      dirty.auto=false;
+      ok=r.actionOk&&(d.control_mode==='auto'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
     }else if(kind==='dn'){
-      ok=(d.control_mode==='day_night'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
-      dirty.dn=false;
+      ok=r.actionOk&&(d.control_mode==='day_night'&&(!d.auto_msg||d.auto_msg.indexOf('Erreur')!==0));
     }else if(kind==='manual'){
-      ok=(d.control_mode==='manual'&&(!d.status||d.status.indexOf('Erreur')!==0));
-      dirty.manual=false;
+      ok=r.actionOk&&(d.control_mode==='manual'&&(!d.status||d.status.indexOf('Erreur')!==0));
     }else if(kind==='stop'){
-      ok=(d.control_mode==='stop');
+      ok=r.actionOk&&(d.control_mode==='stop');
     }else{
-      ok=(d.config_msg==='Configuration MPC appliquée');
-      dirty.cfg=false;
+      ok=r.actionOk&&(d.config_msg==='Configuration MPC appliquée');
     }
     setApplyState(kind,ok?'appliqué':'standby');
     applyData(d);
