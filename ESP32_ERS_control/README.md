@@ -283,8 +283,10 @@ Routes d'authentification :
   `Cache-Control: no-store` et référencés avec un numéro de version pour que
   le navigateur charge immédiatement l'interface correspondant au firmware ;
   la page `/` les intègre directement pour limiter les connexions simultanées
-  sur l'ESP32. La connexion admin met à jour l'interface sans rechargement
-  complet de la page (un seul chargement des assets).
+  sur l'ESP32. La connexion et la déconnexion admin mettent à jour l'interface
+  sans rechargement complet de la page (un seul chargement des assets), et le
+  polling standard n'inclut plus `mpc_params` (chargé uniquement en mode admin)
+  pour alléger les réponses `/data`.
   Côté ESP32, le serveur HTTP est un automate non bloquant multi-clients
   (jusqu'à 5 connexions persistantes `keep-alive`, envoi fragmenté par pas de
   256 octets avec lissage) : une requête lente ou abandonnée ne bloque jamais
@@ -292,7 +294,7 @@ Routes d'authentification :
   connexion inactive après 120 s. Le JavaScript sérialise les requêtes `/data`
   (une seule en cours), ignore les réponses périmées lancées avant une
   commande et n'envoie qu'une requête de confirmation après celle-ci. Le
-  rafraîchissement périodique de `/data` est porté à 5 s pour limiter la
+  rafraîchissement périodique de `/data` est porté à 3 s pour limiter la
   pression mémoire lwIP de l'ESP32 (tas système fragmenté), tout en
   conservant la confirmation immédiate après une commande. L'émission ERS
   (~0,8 s) reste synchrone dans la boucle principale pour garder la précision

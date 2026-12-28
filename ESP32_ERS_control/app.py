@@ -77,7 +77,7 @@ PASSWORD_MAX_LEN = 64
 DEFAULT_WEB_PASSWORD = "pwd"
 # Serveur HTTP non bloquant multi-clients (une seule tâche, aucun client ne
 # doit geler les autres ni la boucle principale).
-HTTP_MAX_CLIENTS = 5
+HTTP_MAX_CLIENTS = 4
 HTTP_READ_TIMEOUT_MS = 600
 HTTP_IDLE_TIMEOUT_MS = 120000
 HTTP_WRITE_STALL_MS = 5000
@@ -1479,7 +1479,7 @@ def _mpc_params_json():
     return "{" + ",".join(parts) + "}"
 
 
-def build_data_json(is_admin=False):
+def build_data_json(is_admin=False, full=False):
     now_ms = time.ticks_ms()
     err = "Aucune" if last_error is None else last_error
     indoor_ok = indoor_sensor_ok(now_ms)
@@ -1510,7 +1510,7 @@ def build_data_json(is_admin=False):
         circulator_s = "true"
     else:
         circulator_s = "false"
-    mpc_params_s = _mpc_params_json()
+    mpc_params_s = _mpc_params_json() if (is_admin and full) else "null"
     dn_sp, dn_phase = current_day_night()
     if control_mode == "auto":
         eff_sp_s = "%.2f" % float(auto_setpoint_c)
@@ -2368,6 +2368,10 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
             '{"ok":false,"error":"Mot de passe incorrect"}', "", keep_alive)
     if route == "/logout":
         _destroy_session(cookie_token)
+        if headers.get("x-requested-with", "").lower() == "fetch":
+            return _http_json_response(
+                "200 OK", '{"ok":true}', _auth_cookie_header("", 0),
+                keep_alive)
         return _http_redirect_response(keep_alive, _auth_cookie_header("", 0))
     if route == "/password":
         if not is_admin:
@@ -2423,7 +2427,12 @@ def _http_dispatch(method, path, headers, body_text, keep_alive):
             "204 No Content", "text/plain", b"", "", keep_alive)
 
     if route == "/data":
-        body_bytes = build_data_json(is_admin).encode("utf-8")
+        full = False
+        if query:
+            for item in query.split("&"):
+                if item == "full=1":
+                    full = True
+        body_bytes = build_data_json(is_admin, full).encode("utf-8")
         return _http_status_response(
             "200 OK", "application/json; charset=utf-8", body_bytes,
             "", keep_alive)
@@ -2916,7 +2925,7 @@ def main():
     led_off_ms = None
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
-    next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
+    next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
 
     while True:
         now_ms = time.ticks_ms()
@@ -3268,7 +3277,7 @@ def main():
         # Collecte mémoire périodique (serveur web + MQTT + historique)
         if time.ticks_diff(time.ticks_ms(), next_gc_ms) >= 0:
             gc.collect()
-            next_gc_ms = time.ticks_add(time.ticks_ms(), 5000)
+            next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
 
         # Reconnexion WiFi périodique si nécessaire
         if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
