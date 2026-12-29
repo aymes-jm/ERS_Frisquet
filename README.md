@@ -8,7 +8,7 @@
 - [`arduino_bme280/`](arduino_bme280/) — lecture température/humidité GY-BM 280 (BME280) sur Arduino Uno, sortie RS232 9600 bauds (CSB sur D7, SDO sur D8 pilotés par le sketch).
 - [`ESP8286/`](ESP8286/) — test BMP280 (I2C GPIO4=SDA, GPIO5=SCL) sous MicroPython avec script d'installation du firmware ESP8266.
 - [`ESP8266_BME280_sensor/`](ESP8266_BME280_sensor/) — capteur BME280 sur D1 mini (ESP8266) : page web `BME280-Sensor`, nom réseau `sensor` modifiable, mesures actualisées toutes les 2 s.
-- [`ESP8266_SHT35_sensor/`](ESP8266_SHT35_sensor/) — capteur SHT35 sur D1 mini (ESP8266) : page web `SHT35-Sensor`, températures et humidité (sans pression), nom réseau `sensor` modifiable, mesures actualisées toutes les 2 s.
+- [`ESP8266_SHT35_sensor/`](ESP8266_SHT35_sensor/) — capteur SHT35 sur D1 mini (ESP8266) : page web `SHT35-Sensor`, température et humidité (sans pression), mesures actualisées toutes les 2 s, WiFi STA/AP avec secours AP, admin par mot de passe et nom réseau réservé à l'admin.
 - [`ESP32/`](ESP32/) — portage MicroPython complet sur ESP32 (capteur d'environnement via MQTT, web, mDNS, NTP, émetteur ERS GPIO5).
 - [`ESP32_ERS_control/`](ESP32_ERS_control/) — firmware ESP32 « Frisquet-ERS-control » avec régulation MPC embarquée, repli capteurs et monitoring 3 h.
 - [`control_simulation/`](control_simulation/) — simulation Python de la loi de commande MPC (modèle thermique, scénarios, GUI Tkinter).

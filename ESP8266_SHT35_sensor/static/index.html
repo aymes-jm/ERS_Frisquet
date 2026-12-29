@@ -21,15 +21,66 @@
 <p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
 </div>
 
-<div class="card">
-<h2>Paramètres réseau</h2>
-<p class="line">Nom publié sur le réseau : <span id="mdns_url" class="val">http://sensor.local/</span></p>
-<form id="form-name" method="get" action="/config">
-<label>Nom du capteur : <input id="device_name" name="name" type="text" minlength="1" maxlength="32" value="sensor" required></label>
-<button type="submit">Enregistrer</button>
+<div class="card" id="auth_card">
+<div id="login_view">
+<h2>Accès administrateur</h2>
+<p class="sub">Mode standard : visualisation uniquement. Connectez-vous en administrateur pour modifier les paramètres.</p>
+<form id="form-login" method="post" action="/login">
+<label>Mot de passe : <input id="login_password" name="password" type="password" maxlength="64" autocomplete="current-password" required></label>
+<div class="btn-row">
+<button type="submit">Se connecter</button>
+<span id="login_msg" class="sub"></span>
+</div>
 </form>
-<p class="sub" id="config_msg"></p>
+</div>
+<div id="admin_view" hidden>
+<div class="line">Mode : <span class="ok">ADMIN</span> — modification des paramètres autorisée.
+<form id="form-logout" method="post" action="/logout" class="inline-form">
+<button type="submit" class="secondary">Repasser en mode Standard</button>
+</form>
+</div>
+<h2 style="margin-top:12px">Changer le mot de passe</h2>
+<form id="form-password" method="post" action="/password">
+<label>Nouveau mot de passe : <input id="new_password" name="new_password" type="password" minlength="1" maxlength="64" autocomplete="new-password" required></label>
+<div class="btn-row">
+<button type="submit">Changer le mot de passe</button>
+<span id="password_msg" class="sub"></span>
+</div>
+</form>
+</div>
+</div>
+
+<div class="card admin-only" id="wifi_card" hidden>
+<h2>WiFi</h2>
+<p class="line">Nom publié sur le réseau : <span id="mdns_url" class="val">http://sensor.local/</span></p>
+<form id="form-name" method="post" action="/config" class="mode-form">
+<label>Nom du capteur : <input id="device_name" name="name" type="text" minlength="1" maxlength="32" value="sensor" required></label>
+<div class="btn-row">
+<button type="submit">Enregistrer le nom</button>
+<span id="config_msg" class="sub"></span>
+</div>
+</form>
 <p class="sub">Nom d'hôte mDNS et réseau (lettres minuscules, chiffres et tirets, 1 à 32 caractères).</p>
+
+<h3>Configuration WiFi</h3>
+<form id="form-wifi" method="post" action="/wifi" class="mode-form">
+<label>Mode : <select id="wifi_mode" name="mode"><option value="sta" selected>STA (connexion au réseau)</option><option value="ap">AP (point d'accès)</option></select></label>
+<div id="wifi_sta_fields">
+<h3>Réseau STA</h3>
+<label>Réseau STA (SSID) : <input id="wifi_ssid" name="ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe STA : <input id="wifi_password" name="password" type="password" maxlength="64" autocomplete="new-password" placeholder="vide = conserver"></label>
+</div>
+<div id="wifi_ap_fields">
+<h3>Point d'accès AP</h3>
+<label>Nom réseau AP (SSID) : <input id="wifi_ap_ssid" name="ap_ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe AP : <input id="wifi_ap_password" name="ap_password" type="password" maxlength="63" autocomplete="new-password" placeholder="vide = conserver (8..63 caractères)"></label>
+</div>
+<div class="btn-row">
+<button type="submit">Enregistrer et redémarrer</button>
+<span id="wifi_msg" class="sub"></span>
+</div>
+</form>
+<p class="sub">Le mode STA tente la connexion 3 fois puis bascule automatiquement en mode AP en cas d'échec. La validation mémorise tous les paramètres WiFi et redémarre le module. Les mots de passe ne sont jamais réaffichés.</p>
 </div>
 </div>
 <script src="/app.js"></script>
