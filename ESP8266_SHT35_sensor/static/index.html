@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SHT35-Sensor</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+<h1>SHT35-Sensor</h1>
+<p class="clock">Heure UTC : <span id="utc">--</span></p>
+
+<div class="card">
+<h2>Capteur</h2>
+<div class="summary-card">
+<div class="summary-item"><span class="summary-label">Température</span><span id="temp" class="summary-value">--</span></div>
+<div class="summary-item"><span class="summary-label">Humidité</span><span id="hum" class="summary-value">--</span></div>
+</div>
+<p class="line">Lectures valides : <span id="valid_count">0</span> | Dernière lecture UTC : <span id="last_read_utc">--</span></p>
+<p class="line">Erreur : <span id="err" class="ok">Aucune</span></p>
+</div>
+
+<div class="card">
+<h2>Paramètres réseau</h2>
+<p class="line">Nom publié sur le réseau : <span id="mdns_url" class="val">http://sensor.local/</span></p>
+<form id="form-name" method="get" action="/config">
+<label>Nom du capteur : <input id="device_name" name="name" type="text" minlength="1" maxlength="32" value="sensor" required></label>
+<button type="submit">Enregistrer</button>
+</form>
+<p class="sub" id="config_msg"></p>
+<p class="sub">Nom d'hôte mDNS et réseau (lettres minuscules, chiffres et tirets, 1 à 32 caractères).</p>
+</div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
