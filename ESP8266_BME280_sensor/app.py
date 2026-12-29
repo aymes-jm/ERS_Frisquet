@@ -2,14 +2,16 @@
 # -----------------------------------------------------------
 # - I2C : SDA = GPIO4 (D2), SCL = GPIO5 (D1)
 # - LED intégrée D1 mini : GPIO2 (D4), active à l'état bas, 200 ms
-# - WiFi station : DOMOTIC / Hello!?123
-# - Mesures Temperature / Humidité / Pression actualisées toutes les 2 s
-# - Page web « BME280-Sensor » (charte Frisquet-ERS-control), /data toutes les 2 s
-# - Nom réseau par défaut « sensor » -> http://sensor.local/,
-#   modifiable depuis la section « Paramètres réseau » (persisté /config.json)
+# - WiFi STA (défaut DOMOTIC / Hello!?123) ou AP, bascule AP automatique
+#   après 3 échecs STA ; configuration persistée dans /wifi.json
+# - Mesures Température / Humidité / Pression actualisées toutes les 2 s
+# - Page web « BME280-Sensor » : mode standard (lecture seule) ou admin
+#   (mot de passe par défaut « pwd »), section WiFi et nom réseau en admin
+# - Nom réseau par défaut « sensor » -> http://sensor.local/ (persisté /config.json)
 
 from machine import Pin, I2C
 import array
+import machine
 import network
 import ntptime
 import socket
@@ -25,14 +27,36 @@ try:
 except ImportError:
     import struct
 
+try:
+    import os
+except ImportError:
+    import uos as os
+
 # --- Configuration ---
 WIFI_SSID = "DOMOTIC"
 WIFI_PASSWORD = "Hello!?123"
+WIFI_MODE = "sta"
+WIFI_AP_SSID = "BME280-Sensor"
+WIFI_AP_PASSWORD = "bme280123"
+WIFI_CONFIG_PATH = "/wifi.json"
+WIFI_ATTEMPTS = 3
+WIFI_ATTEMPT_TIMEOUT_MS = 12000
+wifi_active_mode = "sta"
+wifi_ip = None
+wifi_reboot_ms = None
+
 HTTP_PORT = 80
+HTTP_MAX_BODY = 2048
 
 DEFAULT_DEVICE_NAME = "sensor"
 CONFIG_PATH = "/config.json"
 STATIC_DIR = "/static"
+
+SESSION_COOKIE_NAME = "sensor_auth"
+SESSION_TTL_MS = 12 * 3600 * 1000
+MAX_SESSIONS = 4
+PASSWORD_MAX_LEN = 64
+DEFAULT_WEB_PASSWORD = "pwd"
 
 MDNS_ADDR = "224.0.0.251"
 MDNS_PORT = 5353
@@ -50,6 +74,8 @@ READ_PERIOD_MS = 2000
 HISTORY_MAX = 60
 API_HISTORY_DEFAULT = 20
 API_HISTORY_MAX = 32
+
+# --- Capteur Bosch BME280 (compatible BMP280) ---
 HUM_SENTINEL = -32768
 
 REG_ID = 0xD0
@@ -68,6 +94,9 @@ CHIP_NAMES = {
 
 # --- État global du capteur / page web ---
 device_name = DEFAULT_DEVICE_NAME
+web_password = DEFAULT_WEB_PASSWORD
+sessions = {}
+session_seq = 0
 config_msg = ""
 valid_count = 0
 last_temp = None
@@ -243,7 +272,9 @@ def normalize_device_name(raw):
 
 
 def load_config():
-    global device_name
+    global device_name, web_password
+    device_name = DEFAULT_DEVICE_NAME
+    web_password = DEFAULT_WEB_PASSWORD
     try:
         with open(CONFIG_PATH, "r") as fh:
             cfg = json.loads(fh.read())
@@ -251,6 +282,10 @@ def load_config():
             n = normalize_device_name(cfg.get("name"))
             if n is not None:
                 device_name = n
+            raw_pw = cfg.get("web_password")
+            if (isinstance(raw_pw, str) and
+                    len(raw_pw) >= 1 and len(raw_pw) <= PASSWORD_MAX_LEN):
+                web_password = raw_pw
     except Exception:
         pass
 
@@ -258,9 +293,45 @@ def load_config():
 def save_config():
     try:
         with open(CONFIG_PATH, "w") as fh:
-            fh.write(json.dumps({"name": device_name}))
+            fh.write(json.dumps({
+                "name": device_name,
+                "web_password": web_password,
+            }))
+        return True
     except Exception as e:
         print("CONFIG SAVE ERR", e)
+        return False
+
+
+def load_wifi_config():
+    global WIFI_SSID, WIFI_PASSWORD, WIFI_MODE
+    global WIFI_AP_SSID, WIFI_AP_PASSWORD
+    try:
+        with open(WIFI_CONFIG_PATH, "r") as fh:
+            data = json.loads(fh.read())
+        if not isinstance(data, dict):
+            return
+        mode = data.get("mode")
+        if mode in ("sta", "ap"):
+            WIFI_MODE = mode
+        ssid = data.get("ssid")
+        pwd = data.get("password")
+        if (isinstance(ssid, str) and
+                len(ssid.encode("utf-8")) >= 1 and
+                len(ssid.encode("utf-8")) <= 32):
+            WIFI_SSID = ssid
+        if isinstance(pwd, str) and len(pwd.encode("utf-8")) <= 64:
+            WIFI_PASSWORD = pwd
+        ap_ssid = data.get("ap_ssid")
+        ap_pwd = data.get("ap_password")
+        if (isinstance(ap_ssid, str) and
+                len(ap_ssid.encode("utf-8")) >= 1 and
+                len(ap_ssid.encode("utf-8")) <= 32):
+            WIFI_AP_SSID = ap_ssid
+        if isinstance(ap_pwd, str) and len(ap_pwd.encode("utf-8")) <= 64:
+            WIFI_AP_PASSWORD = ap_pwd
+    except Exception:
+        pass
 
 
 def apply_network_name():
@@ -270,24 +341,89 @@ def apply_network_name():
         pass
 
 
-def connect_wifi(timeout_ms=15000):
+def _start_ap(sta, ap):
+    global wifi_active_mode, wifi_ip
+    try:
+        sta.disconnect()
+    except Exception:
+        pass
+    try:
+        ap.active(True)
+    except Exception as e:
+        print("WIFI AP ACT ERR", e)
+    try:
+        if WIFI_AP_PASSWORD:
+            auth = getattr(network, "AUTH_WPA_WPA2_PSK",
+                           getattr(network, "AUTH_WPA2_PSK", 4))
+            try:
+                ap.config(essid=WIFI_AP_SSID, password=WIFI_AP_PASSWORD,
+                          authmode=auth)
+            except Exception as e:
+                print("WIFI AP CFG ERR", e)
+                auth = getattr(network, "AUTH_WPA2_PSK", 3)
+                ap.config(essid=WIFI_AP_SSID, password=WIFI_AP_PASSWORD,
+                          authmode=auth)
+        else:
+            ap.config(essid=WIFI_AP_SSID,
+                      authmode=getattr(network, "AUTH_OPEN", 0))
+    except Exception as e:
+        print("WIFI AP CFG ERR", e)
+        try:
+            ap.config(essid=WIFI_AP_SSID)
+        except Exception as e2:
+            print("WIFI AP ERR", e2)
+    wifi_active_mode = "ap"
+    ip = "0.0.0.0"
+    try:
+        ip = ap.ifconfig()[0]
+    except Exception:
+        pass
+    wifi_ip = ip
+    print("WIFI AP OK", WIFI_AP_SSID, ip)
+    return sta
+
+
+def connect_wifi():
+    global wifi_active_mode, wifi_ip
+    load_wifi_config()
+    apply_network_name()
+    wifi_ip = None
     ap = network.WLAN(network.AP_IF)
     ap.active(False)
     sta = network.WLAN(network.STA_IF)
     sta.active(True)
-    apply_network_name()
-    if not sta.isconnected():
-        sta.connect(WIFI_SSID, WIFI_PASSWORD)
-        t0 = time.ticks_ms()
-        while not sta.isconnected():
-            if time.ticks_diff(time.ticks_ms(), t0) > timeout_ms:
+    if WIFI_MODE == "ap":
+        return _start_ap(sta, ap)
+    try:
+        sta.config(pm=0)
+    except Exception as e:
+        print("WIFI PM ERR", e)
+    connected = sta.isconnected()
+    if not connected:
+        attempt = 0
+        while attempt < WIFI_ATTEMPTS:
+            attempt += 1
+            try:
+                sta.disconnect()
+            except Exception:
+                pass
+            sta.connect(WIFI_SSID, WIFI_PASSWORD)
+            t0 = time.ticks_ms()
+            while not sta.isconnected():
+                if time.ticks_diff(time.ticks_ms(), t0) > WIFI_ATTEMPT_TIMEOUT_MS:
+                    break
+                time.sleep_ms(100)
+            if sta.isconnected():
+                connected = True
                 break
-            time.sleep_ms(100)
-    if sta.isconnected():
-        print("WIFI OK", sta.ifconfig()[0])
+            print("WIFI TRY %d/%d FAIL" % (attempt, WIFI_ATTEMPTS))
+    if connected:
+        wifi_active_mode = "sta"
+        wifi_ip = sta.ifconfig()[0]
+        print("WIFI OK", wifi_ip)
         return sta
-    print("WIFI FAIL")
-    return sta
+    print("WIFI STA FAIL -> AP")
+    return _start_ap(sta, ap)
 
 
 def utc_now_str():
@@ -361,18 +497,140 @@ def parse_query(query):
     return params
 
 
-def build_data_json():
+def _password_ok(candidate):
+    if candidate is None:
+        return False
+    try:
+        a = str(candidate)
+        b = str(web_password)
+    except Exception:
+        return False
+    if len(a) != len(b):
+        return False
+    diff = 0
+    for i in range(len(a)):
+        diff |= ord(a[i]) ^ ord(b[i])
+    return diff == 0
+
+
+def _cleanup_sessions(now_ms):
+    expired = []
+    for tok in sessions:
+        if time.ticks_diff(now_ms, sessions[tok]) > SESSION_TTL_MS:
+            expired.append(tok)
+    for tok in expired:
+        try:
+            del sessions[tok]
+        except Exception:
+            pass
+
+
+def _create_session():
+    global session_seq
+    now_ms = time.ticks_ms()
+    _cleanup_sessions(now_ms)
+    session_seq += 1
+    token = None
+    try:
+        raw = os.urandom(12)
+        parts = []
+        for b in raw:
+            parts.append("%02x" % b)
+        token = "".join(parts)
+    except Exception:
+        token = None
+    if not token:
+        token = "%08x%08x%04x" % (
+            time.ticks_ms() & 0xffffffff,
+            time.ticks_us() & 0xffffffff,
+            session_seq & 0xffff,
+        )
+    while len(sessions) >= MAX_SESSIONS:
+        oldest = None
+        oldest_ts = None
+        for tok in sessions:
+            ts = sessions[tok]
+            if oldest is None or time.ticks_diff(ts, oldest_ts) < 0:
+                oldest = tok
+                oldest_ts = ts
+        if oldest is None:
+            break
+        try:
+            del sessions[oldest]
+        except Exception:
+            break
+    sessions[token] = now_ms
+    return token
+
+
+def _session_valid(token):
+    if not token or token not in sessions:
+        return False
+    now_ms = time.ticks_ms()
+    if time.ticks_diff(now_ms, sessions[token]) > SESSION_TTL_MS:
+        try:
+            del sessions[token]
+        except Exception:
+            pass
+        return False
+    sessions[token] = now_ms
+    return True
+
+
+def _destroy_session(token):
+    if token and token in sessions:
+        try:
+            del sessions[token]
+        except Exception:
+            pass
+
+
+def _invalidate_sessions_except(keep_token):
+    to_del = []
+    for tok in sessions:
+        if tok != keep_token:
+            to_del.append(tok)
+    for tok in to_del:
+        try:
+            del sessions[tok]
+        except Exception:
+            pass
+
+
+def _extract_cookie(cookie_header, name):
+    if not cookie_header:
+        return None
+    for part in cookie_header.split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() == name:
+                return v.strip()
+    return None
+
+
+def _auth_cookie_header(token, max_age_seconds=SESSION_TTL_MS // 1000):
+    return ("Set-Cookie: %s=%s; Path=/; HttpOnly; SameSite=Strict; "
+            "Max-Age=%d\r\n" % (SESSION_COOKIE_NAME, token, max_age_seconds))
+
+
+def build_data_json(is_admin=False, full=False):
+    admin_fields = bool(is_admin and full)
     return json.dumps({
         "utc": utc_now_str() if ntp_synced else "--",
-        "name": device_name,
-        "mdns_url": "http://%s.local/" % device_name,
+        "name": device_name if admin_fields else None,
+        "mdns_url": ("http://%s.local/" % device_name) if admin_fields else None,
         "temp": None if last_temp is None else round(last_temp, 2),
         "hum": None if last_hum is None else round(last_hum, 2),
         "press": None if last_press is None else round(last_press, 2),
         "valid_count": valid_count,
         "last_read_utc": last_read_utc,
         "err": "Aucune" if last_error is None else last_error,
-        "config_msg": config_msg,
+        "is_admin": bool(is_admin),
+        "wifi_mode": WIFI_MODE if admin_fields else None,
+        "wifi_ssid": WIFI_SSID if admin_fields else None,
+        "wifi_ap_ssid": WIFI_AP_SSID if admin_fields else None,
+        "config_msg": config_msg if is_admin else "",
     })
 
 
@@ -429,15 +687,15 @@ def _api_measure(epoch, temp_c, hum_pct, press_hpa):
     }
 
 
-def build_api_latest_json():
+def build_api_latest_json(is_admin=False):
     data = _api_measure(last_epoch, last_temp, last_hum, last_press)
-    data["device"] = device_name
+    data["device"] = device_name if is_admin else None
     data["valid_count"] = valid_count
     data["error"] = last_error
     return json.dumps(data)
 
 
-def build_api_history_json(limit):
+def build_api_history_json(limit, is_admin=False):
     if hist_epoch is None:
         init_history()
     if limit < 1:
@@ -462,28 +720,50 @@ def build_api_history_json(limit):
         )
         items.append(item)
     return json.dumps({
-        "device": device_name,
+        "device": device_name if is_admin else None,
         "count": len(items),
         "measurements": items,
     })
 
 
-def send_api_json(conn, payload, status="200 OK"):
+def send_json_response(conn, payload, status="200 OK", extra_headers="",
+                       cors=False):
     body = payload.encode("utf-8")
+    cors_hdr = "Access-Control-Allow-Origin: *\r\n" if cors else ""
     header = (
         "HTTP/1.1 %s\r\n"
         "Content-Type: application/json; charset=utf-8\r\n"
         "Content-Length: %d\r\n"
         "Cache-Control: no-store\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
-        "Connection: close\r\n\r\n" % (status, len(body))
+        "%s%s"
+        "Connection: close\r\n\r\n" % (
+            status, len(body), cors_hdr, extra_headers)
+    )
+    conn.sendall(header.encode("utf-8"))
+    conn.sendall(body)
+
+
+def send_api_json(conn, payload, status="200 OK"):
+    send_json_response(conn, payload, status, cors=True)
+
+
+def send_redirect(conn, location, extra_headers=""):
+    body = b"Redirection"
+    header = (
+        "HTTP/1.1 303 See Other\r\n"
+        "Location: %s\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "%s"
+        "Connection: close\r\n\r\n" % (location, len(body), extra_headers)
     )
     conn.sendall(header.encode("utf-8"))
     conn.sendall(body)
 
 
 def handle_http(srv):
-    global device_name, config_msg
+    global device_name, config_msg, web_password, wifi_reboot_ms
+    global WIFI_MODE, WIFI_SSID, WIFI_PASSWORD, WIFI_AP_SSID, WIFI_AP_PASSWORD
     try:
         conn, addr = srv.accept()
     except OSError:
@@ -492,53 +772,248 @@ def handle_http(srv):
         conn.settimeout(1.0)
         request = b""
         try:
-            request = conn.recv(1024)
+            while len(request) < 2048:
+                if b"\r\n\r\n" in request:
+                    break
+                chunk = conn.recv(512)
+                if not chunk:
+                    break
+                request += chunk
         except Exception:
             pass
         if not request:
             return
-        first_line = request.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+
+        idx = request.find(b"\r\n\r\n")
+        if idx >= 0:
+            head = request[:idx]
+            raw_body = request[idx + 4:]
+        else:
+            head = request
+            raw_body = b""
+        lines = head.split(b"\r\n")
+        first_line = lines[0].decode("utf-8", "replace")
         parts = first_line.split()
+        method = parts[0] if len(parts) > 0 else "GET"
         path = parts[1] if len(parts) > 1 else "/"
+        headers = {}
+        for line in lines[1:]:
+            if b":" in line:
+                k, v = line.split(b":", 1)
+                key = k.strip().lower().decode("utf-8", "replace")
+                headers[key] = v.strip().decode("utf-8", "replace")
+        try:
+            content_length = int(headers.get("content-length", "0") or "0")
+        except Exception:
+            content_length = 0
+        if content_length < 0:
+            content_length = 0
+        if content_length > HTTP_MAX_BODY:
+            content_length = HTTP_MAX_BODY
+        while len(raw_body) < content_length:
+            try:
+                chunk = conn.recv(512)
+            except Exception:
+                break
+            if not chunk:
+                break
+            raw_body += chunk
+        if content_length > 0:
+            body_text = raw_body[:content_length].decode("utf-8", "replace")
+        else:
+            body_text = ""
+
         if "?" in path:
             route, query = path.split("?", 1)
         else:
             route, query = path, ""
 
+        cookie_token = _extract_cookie(headers.get("cookie", ""),
+                                       SESSION_COOKIE_NAME)
+        is_admin = _session_valid(cookie_token)
+        ajax = headers.get("x-requested-with", "").lower() == "fetch"
+
+        if route == "/login":
+            if method != "POST":
+                send_json_response(
+                    conn, '{"ok":false,"error":"POST requis"}',
+                    "405 Method Not Allowed")
+                return
+            params = parse_query(body_text)
+            if _password_ok(params.get("password")):
+                token = _create_session()
+                send_json_response(conn, '{"ok":true}', "200 OK",
+                                   _auth_cookie_header(token))
+            else:
+                send_json_response(
+                    conn, '{"ok":false,"error":"Mot de passe incorrect"}',
+                    "401 Unauthorized")
+            return
+
+        if route == "/logout":
+            _destroy_session(cookie_token)
+            clear_hdr = _auth_cookie_header("", 0)
+            if ajax:
+                send_json_response(conn, '{"ok":true}', "200 OK", clear_hdr)
+            else:
+                send_redirect(conn, "/", clear_hdr)
+            return
+
+        if route in ("/password", "/config", "/wifi") and not is_admin:
+            send_json_response(
+                conn, '{"ok":false,"error":"Administrateur requis"}',
+                "403 Forbidden")
+            return
+
+        if route == "/password":
+            if method != "POST":
+                send_json_response(
+                    conn, '{"ok":false,"error":"POST requis"}',
+                    "405 Method Not Allowed")
+                return
+            params = parse_query(body_text)
+            new_pw = params.get("new_password")
+            if (new_pw is None or len(new_pw) < 1 or
+                    len(new_pw) > PASSWORD_MAX_LEN):
+                send_json_response(
+                    conn,
+                    '{"ok":false,"error":"Mot de passe invalide (1..64 caracteres)"}',
+                    "400 Bad Request")
+                return
+            old_pw = web_password
+            web_password = new_pw
+            if not save_config():
+                web_password = old_pw
+                send_json_response(
+                    conn, '{"ok":false,"error":"Erreur sauvegarde configuration"}',
+                    "500 Internal Server Error")
+                return
+            _invalidate_sessions_except(cookie_token)
+            send_json_response(conn, '{"ok":true}')
+            return
+
         if route == "/config":
-            params = parse_query(query)
+            if method == "POST":
+                params = parse_query(body_text)
+            else:
+                params = parse_query(query)
             norm = normalize_device_name(params.get("name"))
             if norm is None:
-                config_msg = "Erreur : nom invalide (1..32 caractères, lettres/chiffres/tirets)"
+                config_msg = ("Erreur : nom invalide (1..32 caractères, "
+                              "lettres/chiffres/tirets)")
+                if ajax:
+                    send_json_response(
+                        conn,
+                        json.dumps({"ok": False, "error": config_msg}),
+                        "400 Bad Request")
+                else:
+                    send_redirect(conn, "/")
+                return
+            old_name = device_name
+            device_name = norm
+            if not save_config():
+                device_name = old_name
+                config_msg = "Erreur sauvegarde configuration"
+                if ajax:
+                    send_json_response(
+                        conn,
+                        json.dumps({"ok": False, "error": config_msg}),
+                        "500 Internal Server Error")
+                else:
+                    send_redirect(conn, "/")
+                return
+            apply_network_name()
+            config_msg = "Nom réseau enregistré : %s.local" % device_name
+            print("MDNS RENAME http://%s.local/" % device_name)
+            if ajax:
+                send_json_response(conn, json.dumps({
+                    "ok": True,
+                    "message": config_msg,
+                    "name": device_name,
+                    "mdns_url": "http://%s.local/" % device_name,
+                }))
             else:
-                device_name = norm
-                save_config()
-                apply_network_name()
-                config_msg = "Nom réseau enregistré : %s.local" % device_name
-                print("MDNS RENAME http://%s.local/" % device_name)
-            body = b"Commande enregistree"
-            header = (
-                "HTTP/1.1 303 See Other\r\n"
-                "Location: /\r\n"
-                "Content-Type: text/plain; charset=utf-8\r\n"
-                "Content-Length: %d\r\n"
-                "Connection: close\r\n\r\n" % len(body)
-            )
-            conn.sendall(header.encode("utf-8"))
-            conn.sendall(body)
+                send_redirect(conn, "/")
+            return
+
+        if route == "/wifi":
+            if method != "POST":
+                send_json_response(
+                    conn, '{"ok":false,"error":"POST requis"}',
+                    "405 Method Not Allowed")
+                return
+            params = parse_query(body_text)
+            mode = params.get("mode", "sta")
+            if mode not in ("sta", "ap"):
+                send_json_response(
+                    conn, '{"ok":false,"error":"Mode WiFi invalide (sta/ap)"}',
+                    "400 Bad Request")
+                return
+            ssid = params.get("ssid")
+            ap_ssid = params.get("ap_ssid")
+            if ssid is None:
+                ssid = WIFI_SSID
+            if ap_ssid is None:
+                ap_ssid = WIFI_AP_SSID
+            if len(ssid.encode("utf-8")) < 1 or len(ssid.encode("utf-8")) > 32:
+                send_json_response(
+                    conn, '{"ok":false,"error":"SSID STA invalide (1..32 octets)"}',
+                    "400 Bad Request")
+                return
+            if (len(ap_ssid.encode("utf-8")) < 1 or
+                    len(ap_ssid.encode("utf-8")) > 32):
+                send_json_response(
+                    conn, '{"ok":false,"error":"SSID AP invalide (1..32 octets)"}',
+                    "400 Bad Request")
+                return
+            password = params.get("password")
+            if password is None or password == "":
+                password = WIFI_PASSWORD
+            elif len(password.encode("utf-8")) > 64:
+                send_json_response(
+                    conn,
+                    '{"ok":false,"error":"Mot de passe STA trop long (max 64 octets)"}',
+                    "400 Bad Request")
+                return
+            ap_password = params.get("ap_password")
+            if ap_password is None or ap_password == "":
+                ap_password = WIFI_AP_PASSWORD
+            else:
+                ap_len = len(ap_password.encode("utf-8"))
+                if ap_len < 8 or ap_len > 63:
+                    send_json_response(
+                        conn,
+                        '{"ok":false,"error":"Mot de passe AP invalide (8..63 octets)"}',
+                        "400 Bad Request")
+                    return
+            try:
+                with open(WIFI_CONFIG_PATH, "w") as fh:
+                    fh.write(json.dumps({
+                        "mode": mode,
+                        "ssid": ssid,
+                        "password": password,
+                        "ap_ssid": ap_ssid,
+                        "ap_password": ap_password,
+                    }))
+            except Exception as e:
+                print("WIFI CONFIG SAVE ERR", e)
+                send_json_response(
+                    conn, '{"ok":false,"error":"Erreur sauvegarde WiFi"}',
+                    "500 Internal Server Error")
+                return
+            WIFI_MODE = mode
+            WIFI_SSID = ssid
+            WIFI_PASSWORD = password
+            WIFI_AP_SSID = ap_ssid
+            WIFI_AP_PASSWORD = ap_password
+            wifi_reboot_ms = time.ticks_add(time.ticks_ms(), 1500)
+            send_json_response(conn, '{"ok":true}')
             return
 
         if route == "/data":
-            body = build_data_json().encode("utf-8")
-            header = (
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: application/json; charset=utf-8\r\n"
-                "Content-Length: %d\r\n"
-                "Cache-Control: no-store\r\n"
-                "Connection: close\r\n\r\n" % len(body)
-            )
-            conn.sendall(header.encode("utf-8"))
-            conn.sendall(body)
+            params = parse_query(query)
+            full = params.get("full") == "1"
+            send_json_response(conn, build_data_json(is_admin, full))
             return
 
         if route == "/api/measures" or route == "/api/measurements":
@@ -549,9 +1024,9 @@ def handle_http(srv):
                     limit = int(raw_limit)
                 except Exception:
                     limit = API_HISTORY_DEFAULT
-                send_api_json(conn, build_api_history_json(limit))
+                send_api_json(conn, build_api_history_json(limit, is_admin))
             else:
-                send_api_json(conn, build_api_latest_json())
+                send_api_json(conn, build_api_latest_json(is_admin))
             return
 
         static_map = {
@@ -752,6 +1227,7 @@ def handle_mdns(mdns_sock, ip_bytes):
 def main():
     global valid_count, last_temp, last_hum, last_press, last_error
     global last_read_utc, last_epoch, ntp_synced, device_name
+    global wifi_reboot_ms
 
     load_config()
     init_history()
@@ -764,7 +1240,8 @@ def main():
 
     sta = connect_wifi()
     srv = start_web_server()
-    station_ip = sta.ifconfig()[0] if sta.isconnected() else None
+    station_ip = wifi_ip
+    wifi_ap_mode = (wifi_active_mode == "ap")
     mdns_sock = None
     if station_ip is not None and station_ip != "0.0.0.0":
         mdns_sock = start_mdns(station_ip)
@@ -792,8 +1269,9 @@ def main():
         now_ms = time.ticks_ms()
 
         handle_http(srv)
-        if mdns_sock is not None:
-            handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
+        if mdns_sock is not None and station_ip is not None:
+            handle_mdns(mdns_sock,
+                        bytes([int(x) for x in station_ip.split(".")]))
 
         if led_off_ms is not None and time.ticks_diff(now_ms, led_off_ms) >= 0:
             led.value(1)
@@ -849,13 +1327,14 @@ def main():
                     last_error = repr(e)
                     print("ERR READ", e)
 
-        if not sta.isconnected() and time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0:
+        if (not wifi_ap_mode and not sta.isconnected() and
+                time.ticks_diff(time.ticks_ms(), next_wifi_ms) >= 0):
             print("WIFI reconnect...")
             sta.disconnect()
             sta.connect(WIFI_SSID, WIFI_PASSWORD)
             next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
 
-        if sta.isconnected():
+        if not wifi_ap_mode and sta.isconnected():
             new_ip = sta.ifconfig()[0]
             if new_ip != "0.0.0.0" and new_ip != station_ip:
                 station_ip = new_ip
@@ -869,6 +1348,15 @@ def main():
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 6 * 3600 * 1000)
                 else:
                     next_ntp_ms = time.ticks_add(time.ticks_ms(), 10000)
+
+        if (wifi_reboot_ms is not None and
+                time.ticks_diff(time.ticks_ms(), wifi_reboot_ms) >= 0):
+            wifi_reboot_ms = None
+            print("WIFI REBOOT")
+            try:
+                machine.reset()
+            except Exception:
+                pass
 
         time.sleep_ms(5)
 
