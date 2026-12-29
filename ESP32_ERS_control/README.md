@@ -7,7 +7,7 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 ## Fichiers
 
 - `app.py` — orchestrateur : WiFi, MQTT, NTP, mDNS, serveur web, historique
-  6 h, modes de fonctionnement (Arrêt, Manuel, Régulation, Jour/Nuit), envoi ERS.
+  3 h, modes de fonctionnement (Arrêt, Manuel, Régulation, Jour/Nuit), envoi ERS.
 - `control.py` — contrôleur MPC autonome (MicroPython) : modèle thermique,
   optimisation bornée par descente par coordonnées, fenêtre de prédiction
   commandable `t+d … t+d+Np-1`, mode complet et repli sur `Tint` seul.
@@ -17,7 +17,7 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `static/index.template.html`, `static/index.html`, `static/etat.template.html`,
   `static/etat.html`, `static/etat.js`, `static/aide.html`, `static/style.css`,
   `static/app.js` et `static/app_0.js` … `static/app_4.js` (+ `.gz`) — page web
-  statique `Frisquet-ERS-control` (remplie via `/data`), graphiques 6 h
+  statique `Frisquet-ERS-control` (remplie via `/data`), graphiques 3 h
   températures et commande/Tchauffage, page séparée `/etat` pour l'état, les
   démarrages et la mémoire, et explications des paramètres sur `/aide`.
   `build_static.py` génère la page principale allégée et découpe le JavaScript
@@ -337,7 +337,7 @@ n'est affichée qu'en mode administrateur.
   radios (Arrêt, Manuel, Régulation, Jour/Nuit) n'affichant que le formulaire
   du mode choisi et des boutons d'application alignés avec leur état
   `standby` / `en cours` / `appliqué`, configuration MPC et deux graphiques
-  6 h. Les liens en haut de page mènent à `/etat` (état, démarrages et
+  3 h. Les liens en haut de page mènent à `/etat` (état, démarrages et
   mémoire) et `/aide` (explications des modes, paramètres et modèle MPC). Les
   soumissions AJAX des formulaires de mode
   envoient l'en-tête `X-Requested-With: fetch` et reçoivent une réponse JSON
@@ -345,29 +345,42 @@ n'est affichée qu'en mode administrateur.
   page) avec un délai maximal côté navigateur (corps de réponse compris) pour
   ne jamais rester bloqué en `en cours`. Dès que le serveur accepte l'action,
   l'état passe immédiatement à `appliqué` (même si le rafraîchissement `/data`
-  qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app_0.js` … `app_4.js`, `style.css` et `aide.html` sont servis
-  en `Cache-Control: no-store` et référencés avec un numéro de version pour que
-  le navigateur charge immédiatement l'interface correspondant au firmware ;
-  la page `/` reste un squelette HTML léger et les explications sont sur
-  `/aide`. La connexion et la déconnexion admin mettent à jour l'interface
-  sans rechargement complet de la page (un seul chargement des assets), et le
+  qui suit échoue), puis revient à `standby` après 5 s. Les fichiers `app_0.js` … `app_4.js`, `style.css` et `etat.js`, référencés
+  avec un numéro de version (`?v=N`), sont servis avec
+  `Cache-Control: public, max-age=31536000, immutable` : un rafraîchissement
+  du navigateur ne les retélécharge plus. Les pages statiques `/aide` et
+  `/etat` sont cachées 1 h (`public, max-age=3600`) ; seules la page racine
+  `/` et les réponses dynamiques (`/data`, `/history`, actions) restent en
+  `no-store`. Le navigateur charge ainsi immédiatement l'interface
+  correspondant au firmware tout en évitant les rafales de requêtes ; la page
+  `/` reste un squelette HTML léger et les explications sont sur `/aide`. La
+  connexion et la déconnexion admin mettent à jour l'interface sans
+  rechargement complet de la page (un seul chargement des assets), et le
   polling standard n'inclut plus `mpc_params` (chargé uniquement en mode admin)
   pour alléger les réponses `/data`.
   Côté ESP32, le serveur HTTP est un **automate non bloquant** à 1 connexion
-  cliente maximum et une seule émission de réponse à la fois : lecture, écriture
-  non bloquante par fragments (fichiers statiques par blocs de 512 octets,
-  JSON en `chunked` par blocs de ~300 octets) et attente du FIN client se font
-  par petits pas dans la boucle principale, sans jamais la bloquer. Les délais
-  sont bornés (`HTTP_READ_TIMEOUT_MS` 0,8 s, `HTTP_RESPONSE_MAX_MS` 10 s,
-  `HTTP_WRITE_STALL_MS` 2 s, `HTTP_LINGER_MS` 4 s) ; après une réponse
-  `Connection: close`, l'ESP32 attend le FIN du client (fermeture passive)
-  pour éviter les `TIME_WAIT` lwIP et laisser un client WAN lent terminer sa
-  lecture. Un `gc.collect()` est fait avant et après la préparation de chaque
-  requête ; `/data` et `/history` sont construits en flux, sans grosse
-  allocation temporaire, et `save_config()` écrit le JSON par fragments pour
-  ne pas déclencher d'extension du tas MicroPython vers le tas IDF. Le
-  JavaScript sérialise les requêtes `/data` (une seule en cours), ignore les
-  réponses périmées lancées avant une commande et n'envoie qu'une requête de
+  cliente maximum (`listen(1)`) et une seule émission de réponse à la fois :
+  lecture, écriture non bloquante par fragments (fichiers statiques par blocs
+  de 512 octets, JSON en `chunked` par blocs de ~300 octets) et attente du FIN
+  client se font par petits pas dans la boucle principale, sans jamais la
+  bloquer. Une seule écriture réseau est faite toutes les 10 ms
+  (`HTTP_SEND_PACE_MS`) pour éviter de remplir la file TX de lwIP avec des
+  pbufs qui affameraient le tas IDF et bloqueraient la pile WiFi. Les délais
+  sont bornés (`HTTP_READ_TIMEOUT_MS` 0,8 s,
+  `HTTP_RESPONSE_MAX_MS` 10 s, `HTTP_WRITE_STALL_MS` 2 s, `HTTP_LINGER_MS`
+  4 s) ; après une réponse `Connection: close`, l'ESP32 attend le FIN du client
+  (fermeture passive) pour éviter les `TIME_WAIT` lwIP et laisser un client WAN
+  lent terminer sa lecture. Un `gc.collect()` est fait avant et après la
+  préparation de chaque requête et `gc.threshold(8000)` déclenche les
+  collections avant que le tas MicroPython ne s'étende dans le tas IDF ;
+  la boucle principale rend la main 1 ms pendant une requête HTTP (5 ms au
+  repos), évite les exceptions `EAGAIN` répétées à chaque tour et interroge
+  la socket d'écoute via `select.poll` plutôt qu'un `accept()` en boucle.
+  `/data` et `/history` sont construits en flux, sans grosse allocation
+  temporaire, et `save_config()` écrit le JSON par fragments pour ne pas
+  déclencher d'extension du tas MicroPython vers le tas IDF. Le JavaScript
+  sérialise les requêtes `/data` (une seule en cours), ignore les réponses
+  périmées lancées avant une commande et n'envoie qu'une requête de
   confirmation après celle-ci. Le rafraîchissement périodique de `/data` est
   à 3 s pour limiter la pression mémoire, tout en conservant la confirmation
   immédiate après une commande. L'émission ERS (~0,8 s) reste synchrone dans
@@ -414,8 +427,8 @@ n'est affichée qu'en mode administrateur.
   `idf_total`, `idf_free`, `idf_largest`, `idf_min` ; `wifi_mode`,
   `wifi_ssid`, `wifi_ap_ssid` — configuration WiFi courante, uniquement dans
   `/data?full=1` en mode admin).
-- `/history?p=N` : historique 6 h par paquets ; chaque échantillon (30 s,
-  ~722 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
+- `/history?p=N` : historique 3 h par paquets ; chaque échantillon (30 s,
+  ~362 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
   `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
   à 0 %.
 - `/style.css`, `/app.js`, `/app_0.js` … `/app_4.js`, `/etat.js`, `/aide`,

@@ -93,8 +93,14 @@ HTTP_WRITE_STALL_MS = 2000
 HTTP_LINGER_MS = 4000
 HTTP_CHUNK = 512
 HTTP_STREAM_CHUNK = 300
+# Une seule écriture réseau toutes les N ms : évite de remplir la file TX de
+# lwIP avec des pbufs qui affameraient le tas IDF et bloqueraient la pile WiFi.
+HTTP_SEND_PACE_MS = 10
 HTTP_MAX_HEAD = 8192
 HTTP_MAX_BODY = 4096
+# Déclenche le GC avant que le tas MicroPython ne s'étende dans le tas IDF
+# utilisé par WiFi/lwIP.
+GC_THRESHOLD_BYTES = 8000
 
 # Découverte automatique par mDNS : http://frisquet-ers-control.local/
 MDNS_HOSTNAME = "frisquet-ers-control"
@@ -2653,6 +2659,19 @@ def _http_static_plan(route, headers, keep_alive):
         return _http_status_response(
             "200 OK", content_type, b"", "", keep_alive)
     header_extra = "Content-Encoding: gzip\r\n" if use_gzip else ""
+    # Les assets versionnés (?v=N) peuvent rester en cache navigateur : un
+    # rafraîchissement ne retélécharge plus CSS/JS et ne sature plus lwIP.
+    # La page racine et les routes dynamiques restent en no-store.
+    is_asset = (route == "/style.css" or route == "/app.js" or
+                route == "/etat.js" or
+                (route.startswith("/app_") and route.endswith(".js") and
+                 route[5:-3].isdigit()))
+    if is_asset:
+        cache_control = "public, max-age=31536000, immutable"
+    elif route in ("/aide", "/aide.html", "/etat", "/etat.html"):
+        cache_control = "public, max-age=3600"
+    else:
+        cache_control = "no-store"
     # Fichier statique : fermeture systématique après la réponse (le client
     # ferme le premier, l'ESP32 conserve un seul gros transfert à la fois).
     conn_hdr = "close"
@@ -2660,10 +2679,11 @@ def _http_static_plan(route, headers, keep_alive):
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %d\r\n"
-        "Cache-Control: no-store\r\n"
+        "Cache-Control: %s\r\n"
+        "Vary: Accept-Encoding\r\n"
         "%s"
         "Connection: %s\r\n\r\n"
-        % (content_type, file_size, header_extra, conn_hdr)
+        % (content_type, file_size, cache_control, header_extra, conn_hdr)
     )
     return (header.encode("utf-8"), path, file_size)
 
@@ -3014,6 +3034,7 @@ def _http_start_send(c, now):
     c.state = _HTTP_SEND
     c.deadline = time.ticks_add(now, HTTP_RESPONSE_MAX_MS)
     c.last_tx = now
+    c.next_send_ms = now
 
 
 def _http_promote_sender(now):
@@ -3073,7 +3094,8 @@ def _http_step_read(c, now):
 
 def _http_step_send(c, now):
     global _http_sender
-    budget = 4096
+    if time.ticks_diff(now, c.next_send_ms) < 0:
+        return
     while True:
         if not c.out:
             try:
@@ -3115,10 +3137,8 @@ def _http_step_send(c, now):
                 c.out = c.out[n:]
             c.out_pos += n
             c.last_tx = now
-            budget -= n
-            if budget <= 0:
-                return
-            continue
+            c.next_send_ms = time.ticks_add(now, HTTP_SEND_PACE_MS)
+            return
         if (time.ticks_diff(now, c.deadline) >= 0 or
                 time.ticks_diff(now, c.last_tx) >= HTTP_WRITE_STALL_MS):
             _http_drop(c)
@@ -3141,13 +3161,21 @@ def _http_step_fin(c, now):
         _http_drop(c)
 
 
-def handle_http(srv, wdt=None):
+def handle_http(srv, wdt=None, poll=None):
     now = time.ticks_ms()
     if len(_http_clients) < HTTP_MAX_CLIENTS:
-        try:
-            conn, addr = srv.accept()
-        except OSError:
-            conn = None
+        ready = True
+        if poll is not None:
+            try:
+                ready = bool(poll.poll(0))
+            except Exception:
+                ready = True
+        conn = None
+        if ready:
+            try:
+                conn, addr = srv.accept()
+            except OSError:
+                conn = None
         if conn is not None:
             try:
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -3176,6 +3204,7 @@ def handle_http(srv, wdt=None):
             c.remaining = 0
             c.deadline = now
             c.last_tx = now
+            c.next_send_ms = now
             c.fin_deadline = now
             _http_clients.append(c)
     if _http_clients:
@@ -3198,7 +3227,9 @@ def start_web_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", HTTP_PORT))
-    srv.listen(4)
+    # File d'attente minimale : un seul client HTTP à la fois, pour limiter
+    # les PCB/pbufs lwIP alloués par les connexions parallèles du navigateur.
+    srv.listen(1)
     srv.setblocking(False)
     return srv
 
@@ -3439,6 +3470,13 @@ def main():
         mpc_status = "Mode Arrêt : HORS GEL 0 % puis plus aucune commande"
 
     srv = start_web_server()
+    http_poll = None
+    try:
+        import select
+        http_poll = select.poll()
+        http_poll.register(srv, select.POLLIN)
+    except Exception:
+        http_poll = None
     station_ip = sta.ifconfig()[0] if sta.isconnected() else None
     mdns_sock = None
     if USE_CUSTOM_MDNS and station_ip is not None and station_ip != "0.0.0.0":
@@ -3467,12 +3505,17 @@ def main():
     next_wifi_ms = time.ticks_add(time.ticks_ms(), 10000)
     next_history_ms = time.ticks_add(time.ticks_ms(), HISTORY_SAMPLE_MS)
     next_gc_ms = time.ticks_add(time.ticks_ms(), 3000)
+    try:
+        gc.collect()
+        gc.threshold(GC_THRESHOLD_BYTES)
+    except Exception:
+        pass
 
     while True:
         now_ms = time.ticks_ms()
 
         # Serveur web
-        handle_http(srv, wdt)
+        handle_http(srv, wdt, http_poll)
         if mdns_sock is not None:
             handle_mdns(mdns_sock, bytes([int(x) for x in station_ip.split(".")]))
 
@@ -3878,8 +3921,15 @@ def main():
             except Exception as e:
                 print("WDT FEED ERR", repr(e))
                 wdt = None
-
-        time.sleep_ms(5)
+        # Laisse du temps aux tâches WiFi/lwIP et évite les exceptions
+        # EAGAIN répétées d'accept()/recvfrom() à chaque tour.
+        try:
+            if _http_clients:
+                time.sleep_ms(1)
+            else:
+                time.sleep_ms(5)
+        except Exception:
+            time.sleep_ms(5)
 
 
 def run_app():
