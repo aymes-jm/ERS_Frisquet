@@ -90,7 +90,7 @@ def main():
     page = template[:start] + template[tail:]
     chunks = split_js_chunks(js)
     tags = "\n".join(
-        '<script src="/app_%d.js?v=7"></script>' % i for i in range(len(chunks)))
+        '<script src="/app_%d.js?v=8"></script>' % i for i in range(len(chunks)))
     page = re.sub(r'<script src="/app\.js(?:\?v=\d+)?"></script>', tags, page,
                   count=1)
     (BASE / "index.html").write_text(page, encoding="utf-8")

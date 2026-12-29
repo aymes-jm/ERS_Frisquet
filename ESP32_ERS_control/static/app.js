@@ -567,7 +567,7 @@ function drawCmdChart(){
   drawLine(ctx,samples,4,'#ff7f0e',left,pw,W,yTw,false);
   var lx=left;var ly=14;
   lx=drawLegend(ctx,lx,ly,'#d62728','Commande chaudière (%)')+12;
-  drawLegend(ctx,lx,ly,'#ff7f0e','Tchauffage (°C)');
+  drawLegend(ctx,lx,ly,'#ff7f0e','Tchauffage théorique (°C)');
 }
 function drawChart(){drawTempChart();drawCmdChart();}
 function refreshHistory(){

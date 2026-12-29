@@ -269,7 +269,7 @@
 <h2>Monitoring (3 dernières heures)</h2>
 <h3 class="chart-title">Températures (Tint / Text)</h3>
 <canvas id="chart-temp" width="900" height="270"></canvas>
-<h3 class="chart-title">Commande chaudière et Tchauffage</h3>
+<h3 class="chart-title">Commande chaudière et Tchauffage théorique</h3>
 <canvas id="chart-cmd" width="900" height="270"></canvas>
 </div>
 
@@ -332,7 +332,7 @@
 <h3 class="explain-title">Monitoring et sécurité</h3>
 <ul class="explain">
 <li><b>Tint / Text</b> : températures intérieure et extérieure mesurées par MQTT, quantifiées à 0,1 °C et échantillonnées toutes les 30 s.</li>
-<li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage (°C)</b> : température d'eau équivalente (u + 41) / 1,9 avec plancher Tint, ou Tint à 0 % (le bandeau du haut affiche la valeur théorique (u + 41) / 1,9 sans plancher).</li>
+<li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage théorique (°C)</b> : température d'eau équivalente (u + 41) / 1,9 sans plancher Tint, liée à la commande en % et identique à la valeur théorique du bandeau du haut (y compris à 0 %).</li>
 <li><b>Sécurité capteurs</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
 <li><b>Veille web</b> : si aucune requête n'est reçue de la page web pendant la durée réglée (24 h par défaut, 1 à 720 h), le mode Arrêt est activé automatiquement. Les rafraîchissements `/data` réarment le compteur ; la veille peut être désactivée.</li>
 <li><b>Seuil de température intérieure</b> : si la mesure valide de Tint dépasse strictement le seuil réglé (20,0 °C par défaut, 5 à 40 °C), le mode Arrêt est activé automatiquement. Le seuil peut être désactivé.</li>
@@ -362,7 +362,7 @@ Tint_pred     = K_h * x_h_only + d_int</pre>
 <p><b>Modèle de commande et d'actionneur.</b> La commande u est un pourcentage borné 0 ≤ u ≤ u_max ≤ 100. La conversion vers la température d'eau équivalente est statique :</p>
 <pre class="model-eq">si u = 0 %  : T_eau = Tint (chauffage coupé, rétroaction sur Tint)
 si u > 0 %  : T_eau = max((u + 41) / 1,9 ; Tint)</pre>
-<p>La même formule donne le Tchauffage surveillé : à 0 %, il vaut Tint ; à 100 %, la formule donne 74,2 °C avant application du plancher Tint. Un retard pur de d pas (delay_samples) peut être inséré par une ligne de retard : T_eau_utilisée[k] = T_eau_commandée[k-d]. Les Np sorties prédites portent sur les pas t+d … t+d+Np-1.</p>
+<p>La même formule donne la température d'eau T_eau utilisée par le modèle : à 0 %, elle vaut Tint ; à 100 %, elle donne 74,2 °C avant application du plancher Tint. Le graphique de monitoring affiche à part le Tchauffage théorique (u + 41) / 1,9 sans plancher Tint. Un retard pur de d pas (delay_samples) peut être inséré par une ligne de retard : T_eau_utilisée[k] = T_eau_commandée[k-d]. Les Np sorties prédites portent sur les pas t+d … t+d+Np-1.</p>
 <p><b>Loi de commande MPC.</b> Le MPC optimise la séquence u_0 … u_{Nu-1}, maintenue constante à u_{Nu-1} au-delà de Nu, en minimisant :</p>
 <pre class="model-eq">J(u) = somme_{i=0}^{Np-1} w_pred[i] * (Tint_pred[i] - consigne)^2
      + somme_{k=0}^{Nu-1} w_cmd[k] * ((u_k - u_{k-1})^2 + level_weight * u_k^2)
@@ -374,6 +374,6 @@ w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</
 </div>
 </div>
 </div>
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>

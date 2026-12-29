@@ -418,7 +418,8 @@ n'est affichée qu'en mode administrateur.
   démarrages) et à la mémoire (`gc_free`, `gc_alloc`, `idf_total`, `idf_free`,
   `idf_largest`, `idf_min`), rafraîchie toutes les 3 s via `/data`.
 - `/data` : état JSON temps réel (capteurs, `control_mode`, statut MPC,
-  commande active, `Tchauffage` estimé, indicateur `is_admin`, estimations
+  commande active, `Tchauffage` estimé et `active_tw_theory` théorique lié à
+  la commande en %, indicateur `is_admin`, estimations
   `estim.heat` / `estim.text` avec incertitudes, et pour les nouveaux modes :
   `dn_day_setpoint`, `dn_night_setpoint`, `dn_day_start`, `dn_night_start`,
   `dn_transition_h`, `dn_steps`, `dn_current_setpoint`, `dn_phase`,
@@ -429,8 +430,9 @@ n'est affichée qu'en mode administrateur.
   `/data?full=1` en mode admin).
 - `/history?p=N` : historique 3 h par paquets ; chaque échantillon (30 s,
   ~362 points) contient `[age_s, Tint, Text, commande_%, Tchauffage]`.
-  `Tchauffage` est la conversion `(u+41)/1,9` (plancher `Tint`) et vaut `Tint`
-  à 0 %.
+  `Tchauffage` est le Tchauffage théorique lié à la commande en % :
+  `(u+41)/1,9` sans plancher `Tint`, identique à `active_tw_theory` du
+  bandeau, y compris à 0 %.
 - `/style.css`, `/app.js`, `/app_0.js` … `/app_4.js`, `/etat.js`, `/aide`,
   `/etat` (et `.gz`) : ressources statiques compressées.
 

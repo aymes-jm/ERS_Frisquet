@@ -275,6 +275,7 @@ last_auto_pct = None
 last_auto_model = None
 
 # Historique circulaire 3 h (30 s) : Tint, Text, commande %, Tchauffage
+# théorique lié à la commande (sans plancher Tint)
 # (alloué après l'initialisation WiFi pour préserver la mémoire du driver)
 history_t = None
 history_in = None
@@ -597,17 +598,10 @@ def record_history_sample(now_ms):
         history_tw[history_head] = TEMP_SENTINEL
     else:
         history_cmd[history_head] = int(pct)
-        tw = None
-        if pct <= 0:
-            if last_temp is not None:
-                tw = float(last_temp)
-        else:
-            tw = (float(pct) + mpc.water_offset_c) / mpc.water_gain
-            if last_temp is not None:
-                tw = max(tw, float(last_temp))
-        history_tw[history_head] = (
-            TEMP_SENTINEL if tw is None else int(round(tw * 100))
-        )
+        # Tchauffage théorique lié à la commande en % (identique au bandeau),
+        # sans plancher Tint : (u + 41) / 1,9, y compris à 0 %.
+        tw = (float(pct) + mpc.water_offset_c) / mpc.water_gain
+        history_tw[history_head] = int(round(tw * 100))
     history_head = (history_head + 1) % HISTORY_MAX_SAMPLES
     if history_count < HISTORY_MAX_SAMPLES:
         history_count += 1
