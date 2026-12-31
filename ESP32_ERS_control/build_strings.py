@@ -17,7 +17,7 @@ MIN_LEN = 10
 HOT_FUNCTIONS = {
     "stream_data_json", "stream_history_json", "_mpc_params_stream",
     "_http_dispatch", "_http_static_plan", "_http_status_response",
-    "_http_stream_header", "_parse_http_request", "load_config",
+    "_http_stream_header", "_http_finish_line", "load_config",
     "save_config", "_http_step_send", "_http_step_read", "_http_next_chunk",
     "_http_step_fin", "_http_begin_request", "handle_http", "_http_drop",
     "_json_str", "_fmt2", "_temp_unit_text", "_wind_dir_text", "_status_text",

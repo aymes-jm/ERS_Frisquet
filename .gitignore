@@ -23,6 +23,8 @@ __pycache__/
 
 # MicroPython bytecode généré
 *.mpy
+# Build et journaux de la simulation QEMU MicroPython
+ESP32_ERS_control/tools/qemu_test/build/
 
 # Données collectées par pc_monitor
 pc_monitor/data/

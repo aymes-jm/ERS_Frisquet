@@ -37,6 +37,9 @@ une commande prédictive (MPC) embarquée, sans dépendance NumPy/SciPy.
 - `flash_micropython.sh` — flash MicroPython ESP32, compilation `.mpy` de
   `app.py`, `control.py`, `ers_tx.py` et copie des fichiers (`config.json` par
   défaut est créé à l'exécution).
+- `tools/qemu_test/` — simulation QEMU de l'application originale avec
+  MicroPython v1.29.0, broker MQTT Tasmota simulé et accès web (voir
+  « Test dans QEMU » ci-dessous).
 
 ## Matériel et réseau
 
@@ -450,6 +453,71 @@ l'ESP32), puis copie les `.mpy`, `strings.bin`, `main.py`, `wifi_boot.py`,
 `umqtt/` et tous les assets générés dans `static/`. Le fichier `/wifi.json`
 n'est pas requis au flash : il est créé par l'onglet Wifi (sinon les
 identifiants par défaut sont utilisés).
+
+## Test dans QEMU
+
+L'application MicroPython originale (`app.py`, `main.py`, `control.py`,
+`ers_tx.py`, `umqtt/`, `static/`) peut être exécutée dans le fork QEMU
+Espressif avec MicroPython v1.29.0 et un broker MQTT Tasmota simulé. Le script
+`tools/qemu_test/build_qemu_image.py` :
+
+- télécharge si besoin les sources MicroPython v1.29.0 et construit une
+  variante `ESP32_GENERIC` / `QEMU` avec le contrôleur Ethernet émulé
+  `open_eth` (`CONFIG_ETH_USE_OPENETH=y`) à la place du WiFi ;
+- applique trois adaptations idempotentes au firmware QEMU uniquement :
+  `PHY_OPENETH` sans EMAC interne (`network_lan.c`), RMT déclaré indisponible
+  (`esp32_rmt.c`, le repli logiciel original de `ers_tx.py` est utilisé) et
+  backlog d'écoute lwIP relevé (`modsocket.c`) pour les connexions parallèles
+  de Chrome ;
+- compile `app.py` via `build_strings.py` + `mpy-cross` (`-O3 -X
+  no-source-lines`, comme `flash_micropython.sh`) et crée une partition VFS FAT
+  de 2 Mio (secteurs de 4096 octets) contenant les `.mpy`, `strings.bin`,
+  `main.py`, `umqtt/` et `static/` ;
+- n'ajoute que deux shims isolés dans `tools/qemu_test/overlay/` :
+  `wifi_boot.py` (expose l'Ethernet openeth derrière l'API station WiFi et met
+  `/strings.bin` en cache RAM pour compenser la lenteur des lectures flash
+  émulées) et `ntptime.py` (module standard MicroPython).
+
+Prérequis : QEMU Espressif (`python $IDF_PATH/tools/idf_tools.py install
+qemu-xtensa`), ESP-IDF v5.3.x pour compiler MicroPython la première fois (ou
+réutiliser `tools/qemu_test/build` déjà construit), `mkfs.fat` et `mcopy`
+(`dosfstools`, `mtools`).
+
+```bash
+cd ESP32_ERS_control
+python tools/qemu_test/build_qemu_image.py
+python tools/qemu_test/run_qemu_test.py
+```
+
+Le réseau slirp de QEMU utilise `192.168.1.0/24` avec l'hôte virtuel
+`192.168.1.7` : l'application continue de se connecter au broker MQTT
+original `192.168.1.7:1883` et le port HTTP 80 est redirigé vers
+`127.0.0.1:8080`. Le test automatique vérifie : DHCP/Ethernet, NTP, MQTT,
+`/data`, login web (`pwd`), `/data?full=1` admin, ressource statique gzip,
+`/history`, ERS automatique puis manuel avec les deux groupes de trames en
+repli logiciel, et persistance FAT après redémarrage QEMU (mode manuel
+3 / 55 % et journal de démarrage).
+
+Pour tester interactivement dans Chrome (sans lancer la suite automatique) :
+
+```bash
+python tools/qemu_test/run_qemu_interactive.py
+```
+
+Le script construit l'image si nécessaire, démarre le broker simulé et QEMU,
+attend que l'application soit prête, puis ouvre Chrome sur
+`http://127.0.0.1:8080/` (mot de passe web par défaut : `pwd`). `Ctrl-C`
+arrête QEMU et le broker ; `--no-browser` affiche seulement l'URL. Les journaux
+sont conservés dans `tools/qemu_test/build/qemu_test/`. Le build accepte
+`--micropython-src DIR` (source déjà extraite) et `--force-firmware`.
+
+Limites de l'émulation : QEMU n'émule pas le WiFi (remplacé par openeth ;
+`/wifi.json` ignoré, mode station uniquement), ni le périphérique RMT (repli
+logiciel GPIO5, aucune validation radio 433 MHz), ni les GPIO physiques ; le
+nom mDNS `.local` n'est pas résolu depuis l'hôte (utiliser
+`127.0.0.1:8080`) ; les lectures/écritures flash émulées sont lentes. Cette
+simulation valide le fonctionnement logiciel mais ne remplace pas une
+validation sur ESP32 réel.
 
 ## Tests hors matériel
 

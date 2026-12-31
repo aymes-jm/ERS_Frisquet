@@ -96,7 +96,14 @@ HTTP_STREAM_CHUNK = 300
 # Une seule écriture réseau toutes les N ms : évite de remplir la file TX de
 # lwIP avec des pbufs qui affameraient le tas IDF et bloqueraient la pile WiFi.
 HTTP_SEND_PACE_MS = 10
-HTTP_MAX_HEAD = 8192
+# En-têtes lus en flux, ligne par ligne : seuls la ligne de requête et les
+# quelques en-têtes utiles sont conservés (avec des tailles bornées). Les
+# autres en-têtes (User-Agent, sec-ch-ua, etc.) sont parcourus puis ignorés
+# jusqu'à la ligne vide de fin d'en-tête, sans être stockés en mémoire.
+HTTP_MAX_HEAD = 32768          # total d'octets d'en-têtes parcourus
+HTTP_MAX_LINE = 4096           # préfixe conservé d'une ligne (requête/en-tête)
+HTTP_MAX_COOKIE = 2048         # valeur Cookie conservée
+HTTP_MAX_HEADER_VALUE = 128    # autres en-têtes utiles (gzip, CL, Ajax)
 HTTP_MAX_BODY = 4096
 # Déclenche le GC avant que le tas MicroPython ne s'étende dans le tas IDF
 # utilisé par WiFi/lwIP.
@@ -2894,6 +2901,9 @@ def _http_drop(c):
     c.fh = None
     c.out = b""
     c.req = b""
+    c.headers = None
+    c.first_line = None
+    c.hdr_stage = 0
     if _http_sender is c:
         _http_sender = None
     try:
@@ -2906,37 +2916,70 @@ def _http_drop(c):
         pass
 
 
-def _parse_http_request(data):
-    sep = data.find(b"\r\n\r\n")
-    if sep < 0:
-        return None
-    head_text = data[:sep].decode("utf-8", "replace")
-    lines = head_text.split("\r\n")
-    first_line = lines[0] if lines else ""
-    headers = {}
-    for line in lines[1:]:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            headers[k.strip().lower()] = v.strip()
-    try:
-        cl = int(headers.get("content-length", "0"))
-    except Exception:
+def _http_finish_line(c):
+    """Traite une ligne HTTP complète (demande ou en-tête) et remet le tampon
+    de ligne à zéro. Les en-têtes inconnus sont ignorés après avoir été lus."""
+    line = bytes(c.req)
+    truncated = c.line_truncated
+    c.req = bytearray()
+    c.line_truncated = False
+    c.line_skip = False
+    if line.endswith(b"\r"):
+        line = line[:-1]
+    if c.hdr_stage == 0:
+        # Ligne de requête : "METHOD /chemin?query HTTP/1.1".
+        if truncated:
+            _http_drop(c)
+            return False
+        if not line:
+            # Tolère d'éventuels CRLF initiaux avant la ligne de requête.
+            return True
+        c.first_line = line.decode("utf-8", "replace")
+        c.hdr_stage = 1
+        return True
+    if not line:
+        # Ligne vide : fin des en-têtes, passage à la lecture du corps.
         cl = 0
-    if cl < 0:
-        cl = 0
-    if cl > HTTP_MAX_BODY:
-        cl = HTTP_MAX_BODY
-    body = data[sep + 4:sep + 4 + cl]
-    body_text = body.decode("utf-8", "replace") if cl > 0 else ""
-    return first_line, headers, body_text
+        raw_cl = c.headers.get("content-length")
+        if raw_cl is not None:
+            try:
+                cl = int(raw_cl)
+            except Exception:
+                cl = 0
+        if cl < 0:
+            cl = 0
+        if cl > HTTP_MAX_BODY:
+            cl = HTTP_MAX_BODY
+        c.need_len = cl
+        c.req = bytearray()
+        c.hdr_stage = 2 if cl > 0 else 3
+        return True
+    colon = line.find(b":")
+    if colon > 0:
+        name = line[:colon].strip().lower()
+        cap = 0
+        key = None
+        if name == b"cookie":
+            cap = HTTP_MAX_COOKIE
+            key = "cookie"
+        elif name == b"accept-encoding":
+            cap = HTTP_MAX_HEADER_VALUE
+            key = "accept-encoding"
+        elif name == b"content-length":
+            cap = HTTP_MAX_HEADER_VALUE
+            key = "content-length"
+        elif name == b"x-requested-with":
+            cap = HTTP_MAX_HEADER_VALUE
+            key = "x-requested-with"
+        if cap:
+            value = line[colon + 1:].strip()
+            if len(value) > cap:
+                value = value[:cap]
+            c.headers[key] = value.decode("utf-8", "replace")
+    return True
 
 
-def _http_begin_request(c, data, now):
-    req = _parse_http_request(data)
-    if req is None:
-        _http_drop(c)
-        return
-    first_line, headers, body_text = req
+def _http_begin_request(c, first_line, headers, body_text, now):
     parts = first_line.split()
     method = parts[0].upper() if len(parts) > 0 else "GET"
     path = parts[1] if len(parts) > 1 else "/"
@@ -3057,33 +3100,79 @@ def _http_step_read(c, now):
     if chunk == b"":
         _http_drop(c)
         return
-    c.req += chunk
-    if len(c.req) > HTTP_MAX_HEAD + HTTP_MAX_BODY:
-        _http_drop(c)
-        return
-    sep = c.req.find(b"\r\n\r\n")
-    if sep < 0:
-        return
-    if c.need_len == 0:
-        head = c.req[:sep].decode("utf-8", "replace")
-        cl = 0
-        for line in head.split("\r\n")[1:]:
-            if line.lower().startswith("content-length:"):
-                try:
-                    cl = int(line.split(":", 1)[1].strip())
-                except Exception:
-                    cl = 0
+    pos = 0
+    n = len(chunk)
+    while pos < n:
+        if c.hdr_stage == 3:
+            break
+        if c.hdr_stage == 2:
+            # Corps de requête (POST formulaire), borné par HTTP_MAX_BODY.
+            need = c.need_len - len(c.req)
+            if need <= 0:
+                c.hdr_stage = 3
                 break
-        if cl < 0:
-            cl = 0
-        if cl > HTTP_MAX_BODY:
-            cl = HTTP_MAX_BODY
-        c.need_len = sep + 4 + cl
-    if len(c.req) < c.need_len:
-        return
-    data = c.req[:c.need_len]
-    c.req = b""
-    _http_begin_request(c, data, now)
+            take = n - pos
+            if take > need:
+                take = need
+            c.req.extend(chunk[pos:pos + take])
+            pos += take
+            if len(c.req) >= c.need_len:
+                c.hdr_stage = 3
+                break
+            continue
+        if c.line_skip:
+            # Fin d'une ligne trop longue ou d'un en-tête ignoré : on saute
+            # les octets jusqu'au prochain saut de ligne sans les stocker.
+            nl = chunk.find(b"\n", pos)
+            if nl < 0:
+                c.head_bytes += n - pos
+                if c.head_bytes > HTTP_MAX_HEAD:
+                    _http_drop(c)
+                    return
+                pos = n
+                break
+            c.head_bytes += nl + 1 - pos
+            if c.head_bytes > HTTP_MAX_HEAD:
+                _http_drop(c)
+                return
+            pos = nl + 1
+            if not _http_finish_line(c):
+                return
+            continue
+        nl = chunk.find(b"\n", pos)
+        end = n if nl < 0 else nl
+        seg_len = end - pos
+        c.head_bytes += seg_len + (1 if nl >= 0 else 0)
+        if c.head_bytes > HTTP_MAX_HEAD:
+            _http_drop(c)
+            return
+        room = HTTP_MAX_LINE - len(c.req)
+        if seg_len > room:
+            if room > 0:
+                c.req.extend(chunk[pos:pos + room])
+            c.line_truncated = True
+            c.line_skip = True
+        elif seg_len > 0:
+            c.req.extend(chunk[pos:end])
+        if nl < 0:
+            pos = n
+            break
+        pos = nl + 1
+        if not _http_finish_line(c):
+            return
+    if c.hdr_stage == 3 and c.state == _HTTP_READ:
+        body_text = bytes(c.req).decode("utf-8", "replace") if c.need_len > 0 else ""
+        first_line = c.first_line
+        headers = c.headers
+        c.first_line = None
+        c.headers = None
+        c.req = bytearray()
+        c.hdr_stage = 0
+        c.head_bytes = 0
+        c.line_truncated = False
+        c.line_skip = False
+        c.need_len = 0
+        _http_begin_request(c, first_line, headers, body_text, now)
 
 
 def _http_step_send(c, now):
@@ -3182,8 +3271,14 @@ def handle_http(srv, wdt=None, poll=None):
             c = _HttpConn()
             c.conn = conn
             c.state = _HTTP_READ
-            c.req = b""
+            c.req = bytearray()
             c.need_len = 0
+            c.hdr_stage = 0
+            c.first_line = None
+            c.headers = {}
+            c.head_bytes = 0
+            c.line_truncated = False
+            c.line_skip = False
             c.read_deadline = time.ticks_add(now, HTTP_READ_TIMEOUT_MS)
             c.header = b""
             c.body = None
