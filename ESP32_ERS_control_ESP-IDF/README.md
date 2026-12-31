@@ -49,6 +49,32 @@ Le binaire est généré dans `build/frisquet_ers_control.bin`. Taille observée
 lors de la vérification : environ 1,11 Mo pour une partition application de
 1,5 Mo (29 % libres).
 
+## Répartition des cœurs (dual-core)
+
+Le firmware ESP-IDF utilise les deux cœurs de l'ESP32 :
+
+- **Core 0** : pile réseau (WiFi ou Ethernet `open_eth`, lwIP, MQTT, SNTP,
+  mDNS dans la mesure du possible) et tâche du serveur HTTP `esp_http_server`
+  (`config.core_id = 0`).
+- **Core 1** : tâche `control_task` épinglée, qui exécute le séquencement de la
+  régulation (MPC, sécurités, historique, estimateur, journal de démarrage) et
+  l'émission ERS RMT GPIO 5 (groupes 1 et 2, temporisation 30 s).
+
+Les tâches sont créées dans `main.cpp` avec `xTaskCreatePinnedToCore` et
+s'enregistrent séparément auprès du TWDT. L'état partagé `g_app` est protégé
+par un mutex récursif (`AppLock`) : les handlers web ne le conservent pas
+pendant l'envoi HTTP, et la boucle de régulation le libère pendant l'émission
+ERS afin que le serveur web reste réactif pendant les trames 433 MHz. Les
+tâches WiFi et lwIP sont fixées sur le core 0 (`sdkconfig.defaults`).
+
+Au démarrage, les journaux série confirment l'affectation :
+
+```text
+web: HTTP server started on port 80 (core 0)
+main: NETWORK task core=0
+main: CONTROL task core=1
+```
+
 ## Test dans QEMU
 
 Le firmware peut être testé dans le fork QEMU Espressif avec un broker MQTT

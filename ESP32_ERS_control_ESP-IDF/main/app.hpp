@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "mpc.hpp"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 constexpr int HTTP_PORT = 80;
 #if CONFIG_ERS_QEMU_TEST
@@ -357,7 +359,6 @@ public:
 
     // Sensors / MQTT
     void on_mqtt_message(const std::string &topic, const std::string &payload);
-    void handle_mqtt();
 
     // History / estimator
     void record_history_sample(int64_t now);
@@ -385,8 +386,28 @@ public:
     std::string next_cmd_text(int64_t now);
     std::string wind_dir_text() const;
 
-    // Control loop
+    // Synchronisation et boucles par coeur
+    // (core 0 : reseau/web, core 1 : regulation/ERS).
+    SemaphoreHandle_t state_mutex = nullptr;
+    void init_sync();
+    void lock() const;
+    void unlock() const;
+    void handle_mqtt();
+    void network_loop();
     void run_loop();
+};
+
+class AppLock {
+public:
+    explicit AppLock(const App &app) : app_(app), held_(true) { app_.lock(); }
+    ~AppLock() { if (held_) app_.unlock(); }
+    AppLock(const AppLock &) = delete;
+    AppLock &operator=(const AppLock &) = delete;
+    void unlock() { if (held_) { app_.unlock(); held_ = false; } }
+    void lock() { if (!held_) { app_.lock(); held_ = true; } }
+private:
+    const App &app_;
+    bool held_;
 };
 
 extern App g_app;

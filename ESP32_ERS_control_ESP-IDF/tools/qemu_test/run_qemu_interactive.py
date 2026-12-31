@@ -23,7 +23,7 @@ PROJECT_DIR = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from mqtt_broker_sim import MQTTBroker, SensorSimulator  # noqa: E402
-from run_qemu_test import build_flash_image, wait_for_log  # noqa: E402
+from run_qemu_test import build_flash_image, find_qemu, wait_for_log  # noqa: E402
 
 
 def log(message: str) -> None:
@@ -46,10 +46,7 @@ def main() -> int:
     parser.add_argument("--sensor-interval", type=float, default=1.0)
     parser.add_argument("--boot-timeout", type=float, default=40.0)
     parser.add_argument("--no-browser", action="store_true", help="ne pas lancer Chrome")
-    parser.add_argument(
-        "--qemu",
-        default=shutil.which("qemu-system-xtensa") or "qemu-system-xtensa",
-    )
+    parser.add_argument("--qemu", default=find_qemu())
     args = parser.parse_args()
 
     build_dir = Path(args.build_dir).resolve()

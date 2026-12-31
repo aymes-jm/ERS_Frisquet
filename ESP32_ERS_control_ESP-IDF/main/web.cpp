@@ -8,6 +8,7 @@
 #include "app.hpp"
 #include "esp_log.h"
 #include "esp_http_server.h"
+#include "freertos/task.h"
 
 static const char *TAG = "web";
 
@@ -199,6 +200,7 @@ static std::string auth_cookie_header(const std::string &token, int max_age = 43
 }
 
 static void mark_web_seen() {
+    AppLock lk(g_app);
     g_app.web_last_seen_ms = App::now_ms();
     g_app.has_web_last_seen = true;
 }
@@ -298,9 +300,12 @@ static esp_err_t password_handler(httpd_req_t *req) {
                   "{\"ok\":false,\"error\":\"Mot de passe invalide (1..64 caracteres)\"}");
         return ESP_OK;
     }
-    g_app.web_password = it->second;
-    g_app.save_config();
-    g_app.invalidate_sessions_except(token);
+    {
+        AppLock lk(g_app);
+        g_app.web_password = it->second;
+        g_app.save_config();
+        g_app.invalidate_sessions_except(token);
+    }
     send_json(req, "200 OK", "{\"ok\":true}");
     return ESP_OK;
 }
@@ -321,57 +326,79 @@ static esp_err_t wifi_handler(httpd_req_t *req) {
     std::string body;
     read_body(req, &body);
     auto params = parse_query(body);
-    std::string mode = params.count("mode") ? params["mode"] : "sta";
-    if (mode != "sta" && mode != "ap") {
-        send_json(req, "400 Bad Request",
-                  "{\"ok\":false,\"error\":\"Mode WiFi invalide (sta/ap)\"}");
-        return ESP_OK;
-    }
-    std::string ssid = params.count("ssid") ? params["ssid"] : g_app.wifi_ssid;
-    std::string ap_ssid = params.count("ap_ssid") ? params["ap_ssid"] : g_app.wifi_ap_ssid;
-    if (ssid.empty() || ssid.size() > 32) {
-        send_json(req, "400 Bad Request",
-                  "{\"ok\":false,\"error\":\"SSID STA invalide (1..32 octets)\"}");
-        return ESP_OK;
-    }
-    if (ap_ssid.empty() || ap_ssid.size() > 32) {
-        send_json(req, "400 Bad Request",
-                  "{\"ok\":false,\"error\":\"SSID AP invalide (1..32 octets)\"}");
-        return ESP_OK;
-    }
-    std::string password;
-    if (params.count("password") && !params["password"].empty()) {
-        password = params["password"];
-        if (password.size() > 64) {
-            send_json(req, "400 Bad Request",
-                      "{\"ok\":false,\"error\":\"Mot de passe STA trop long (max 64 octets)\"}");
-            return ESP_OK;
+    std::string error_status;
+    std::string error_json;
+    bool ok = true;
+    {
+        AppLock lk(g_app);
+        std::string mode = params.count("mode") ? params["mode"] : "sta";
+        if (mode != "sta" && mode != "ap") {
+            error_status = "400 Bad Request";
+            error_json = "{\"ok\":false,\"error\":\"Mode WiFi invalide (sta/ap)\"}";
+            ok = false;
         }
-    } else {
-        password = g_app.wifi_password;
-    }
-    std::string ap_password;
-    if (params.count("ap_password") && !params["ap_password"].empty()) {
-        ap_password = params["ap_password"];
-        if (ap_password.size() < 8 || ap_password.size() > 63) {
-            send_json(req, "400 Bad Request",
-                      "{\"ok\":false,\"error\":\"Mot de passe AP invalide (8..63 octets)\"}");
-            return ESP_OK;
+        std::string ssid;
+        std::string ap_ssid;
+        std::string password;
+        std::string ap_password;
+        if (ok) {
+            ssid = params.count("ssid") ? params["ssid"] : g_app.wifi_ssid;
+            ap_ssid = params.count("ap_ssid") ? params["ap_ssid"] : g_app.wifi_ap_ssid;
+            if (ssid.empty() || ssid.size() > 32) {
+                error_status = "400 Bad Request";
+                error_json = "{\"ok\":false,\"error\":\"SSID STA invalide (1..32 octets)\"}";
+                ok = false;
+            } else if (ap_ssid.empty() || ap_ssid.size() > 32) {
+                error_status = "400 Bad Request";
+                error_json = "{\"ok\":false,\"error\":\"SSID AP invalide (1..32 octets)\"}";
+                ok = false;
+            }
         }
-    } else {
-        ap_password = g_app.wifi_ap_password;
+        if (ok) {
+            if (params.count("password") && !params["password"].empty()) {
+                password = params["password"];
+                if (password.size() > 64) {
+                    error_status = "400 Bad Request";
+                    error_json =
+                        "{\"ok\":false,\"error\":\"Mot de passe STA trop long (max 64 octets)\"}";
+                    ok = false;
+                }
+            } else {
+                password = g_app.wifi_password;
+            }
+        }
+        if (ok) {
+            if (params.count("ap_password") && !params["ap_password"].empty()) {
+                ap_password = params["ap_password"];
+                if (ap_password.size() < 8 || ap_password.size() > 63) {
+                    error_status = "400 Bad Request";
+                    error_json =
+                        "{\"ok\":false,\"error\":\"Mot de passe AP invalide (8..63 octets)\"}";
+                    ok = false;
+                }
+            } else {
+                ap_password = g_app.wifi_ap_password;
+            }
+        }
+        if (ok) {
+            g_app.wifi_mode = mode;
+            g_app.wifi_ssid = ssid;
+            g_app.wifi_password = password;
+            g_app.wifi_ap_ssid = ap_ssid;
+            g_app.wifi_ap_password = ap_password;
+            if (!g_app.save_wifi_config()) {
+                error_status = "500 Internal Server Error";
+                error_json = "{\"ok\":false,\"error\":\"Erreur sauvegarde WiFi\"}";
+                ok = false;
+            } else {
+                g_app.wifi_reboot_ms = App::now_ms() + 1500;
+            }
+        }
     }
-    g_app.wifi_mode = mode;
-    g_app.wifi_ssid = ssid;
-    g_app.wifi_password = password;
-    g_app.wifi_ap_ssid = ap_ssid;
-    g_app.wifi_ap_password = ap_password;
-    if (!g_app.save_wifi_config()) {
-        send_json(req, "500 Internal Server Error",
-                  "{\"ok\":false,\"error\":\"Erreur sauvegarde WiFi\"}");
+    if (!ok) {
+        send_json(req, error_status.c_str(), error_json);
         return ESP_OK;
     }
-    g_app.wifi_reboot_ms = App::now_ms() + 1500;
     send_json(req, "200 OK", "{\"ok\":true}");
     return ESP_OK;
 }
@@ -447,14 +474,19 @@ static esp_err_t data_handler(httpd_req_t *req) {
     std::string cookie;
     get_header(req, "Cookie", &cookie);
     std::string token = extract_cookie(cookie, SESSION_COOKIE_NAME);
-    bool is_admin = g_app.session_valid(token);
     std::string route, query;
     split_uri(req, &route, &query);
     bool full = false;
     for (const auto &kv : parse_query(query)) {
         if (kv.first == "full" && kv.second == "1") full = true;
     }
-    std::string json = g_app.stream_data_json(is_admin, full);
+    bool is_admin;
+    std::string json;
+    {
+        AppLock lk(g_app);
+        is_admin = g_app.session_valid(token);
+        json = g_app.stream_data_json(is_admin, full);
+    }
     send_json(req, "200 OK", json);
     return ESP_OK;
 }
@@ -587,6 +619,7 @@ bool start_web_server() {
     // 24 routes are registered below (default is only 8).
     config.max_uri_handlers = 32;
     config.stack_size = 8192;
+    config.core_id = 0;
     config.uri_match_fn = httpd_uri_match_wildcard;
     httpd_handle_t server = nullptr;
     esp_err_t err = httpd_start(&server, &config);
@@ -618,7 +651,8 @@ bool start_web_server() {
     register_uri(server, "/history", HTTP_GET, history_handler);
     register_uri(server, "/favicon.ico", HTTP_GET, favicon_handler);
     register_uri(server, "/*", HTTP_GET, static_handler);
-    ESP_LOGI(TAG, "HTTP server started on port %d", HTTP_PORT);
+    ESP_LOGI(TAG, "HTTP server started on port %d (core %d)", HTTP_PORT,
+             (int)xPortGetCoreID());
     return true;
 }
 

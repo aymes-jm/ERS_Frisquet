@@ -42,6 +42,26 @@ def log(message: str) -> None:
     print(f"[qemu-test] {message}", flush=True)
 
 
+def find_qemu() -> str:
+    candidates = []
+    for env_name in ("QEMU_XTENSA", "ESP_QEMU"):
+        if os.environ.get(env_name):
+            candidates.append(os.environ[env_name])
+    tools_dir = Path.home() / ".espressif" / "tools" / "qemu-xtensa"
+    if tools_dir.exists():
+        candidates.extend(
+            str(path)
+            for path in sorted(tools_dir.glob("*/qemu/bin/qemu-system-xtensa"), reverse=True)
+        )
+    which = shutil.which("qemu-system-xtensa")
+    if which:
+        candidates.append(which)
+    for candidate in candidates:
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return "qemu-system-xtensa"
+
+
 def build_flash_image(build_dir: Path) -> Path:
     flash_image = build_dir / "flash_image.bin"
     subprocess.run(
@@ -144,7 +164,7 @@ def main() -> int:
     parser.add_argument("--mqtt-port", type=int, default=1883)
     parser.add_argument("--sensor-interval", type=float, default=1.0)
     parser.add_argument("--boot-timeout", type=float, default=40.0)
-    parser.add_argument("--qemu", default=shutil.which("qemu-system-xtensa") or "qemu-system-xtensa")
+    parser.add_argument("--qemu", default=find_qemu())
     args = parser.parse_args()
 
     build_dir = Path(args.build_dir).resolve()
@@ -191,6 +211,16 @@ def main() -> int:
         if not ok:
             raise AssertionError("HTTP server did not start")
         log("firmware web server started")
+
+        for pattern, label in (
+            (r"HTTP server started on port 80 \(core 0\)", "httpd core 0"),
+            (r"NETWORK task core=0", "network task core 0"),
+            (r"CONTROL task core=1", "control task core 1"),
+        ):
+            ok, _ = wait_for_log(log_file, pattern, args.boot_timeout)
+            if not ok:
+                raise AssertionError(f"dual-core pinning missing: {label}")
+        log("dual-core pinning OK: web/network core 0, regulation/TX core 1")
 
         ok, _ = wait_for_log(log_file, r"MQTT OK 10\.0\.2\.2", args.boot_timeout)
         if not ok:
@@ -314,6 +344,13 @@ def main() -> int:
         )
         assert ok, "manual ERS group 1 not logged"
         log("manual ERS group 1 logged")
+
+        # Le serveur web (core 0) doit rester disponible pendant l'emission
+        # ERS (core 1) : verifier une requete HTTP juste apres le log groupe 1.
+        tx_start = time.time()
+        status, _, body = http_request(args.http_port, "GET", "/data", timeout=3.0)
+        assert status == 200, (status, body[:100])
+        log(f"HTTP /data pendant ERS TX OK ({time.time() - tx_start:.2f}s)")
 
         # Group 2 is emitted 30 s after group 1.
         ok, _ = wait_for_log(

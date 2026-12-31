@@ -7,12 +7,32 @@
 #include "esp_timer.h"
 
 #include "nvs_flash.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "main";
 
 void init_wifi_app(App *app);
 
+static void network_task_entry(void *arg) {
+    (void)arg;
+    esp_task_wdt_add(nullptr);
+    ESP_LOGI(TAG, "NETWORK task core=%d", (int)xPortGetCoreID());
+    g_app.network_loop();
+    vTaskDelete(nullptr);
+}
+
+static void control_task_entry(void *arg) {
+    (void)arg;
+    esp_task_wdt_add(nullptr);
+    ESP_LOGI(TAG, "CONTROL task core=%d", (int)xPortGetCoreID());
+    ESP_LOGI(TAG, "WDT OK %d", (int)WDT_TIMEOUT_MS);
+    g_app.run_loop();
+    vTaskDelete(nullptr);
+}
+
 extern "C" void app_main(void) {
+    g_app.init_sync();
     int64_t boot_ticks_ms = esp_timer_get_time() / 1000;
     esp_reset_reason_t reset_reason = esp_reset_reason();
 
@@ -42,9 +62,14 @@ extern "C" void app_main(void) {
     if (werr == ESP_ERR_INVALID_STATE) {
         esp_task_wdt_reconfigure(&wdt_cfg);
     }
-    if (esp_task_wdt_add(nullptr) == ESP_OK) {
-        ESP_LOGI(TAG, "WDT OK %d", (int)WDT_TIMEOUT_MS);
+    // Chaque tache s'enregistre aupres du TWDT dans son point d'entree.
+    BaseType_t net_ok = xTaskCreatePinnedToCore(
+        network_task_entry, "net_web", 6144, nullptr, 5, nullptr, 0);
+    BaseType_t ctl_ok = xTaskCreatePinnedToCore(
+        control_task_entry, "control", 10240, nullptr, 6, nullptr, 1);
+    if (net_ok != pdPASS || ctl_ok != pdPASS) {
+        ESP_LOGE(TAG, "Creation des taches impossible (net=%d ctl=%d)",
+                 (int)net_ok, (int)ctl_ok);
     }
-
-    g_app.run_loop();
+    vTaskDelete(nullptr);
 }

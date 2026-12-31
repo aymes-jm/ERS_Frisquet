@@ -22,6 +22,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mdns.h"
 #include "mqtt_client.h"
@@ -65,6 +66,24 @@ const FieldDef EXTRA_FIELD_DEFS[6] = {
 // ---------------------------------------------------------------- utilities
 int64_t App::now_ms() { return esp_timer_get_time() / 1000; }
 int64_t App::now_us() { return esp_timer_get_time(); }
+
+void App::init_sync() {
+    if (!state_mutex) {
+        state_mutex = xSemaphoreCreateRecursiveMutex();
+    }
+}
+
+void App::lock() const {
+    if (state_mutex) {
+        xSemaphoreTakeRecursive(state_mutex, portMAX_DELAY);
+    }
+}
+
+void App::unlock() const {
+    if (state_mutex) {
+        xSemaphoreGiveRecursive(state_mutex);
+    }
+}
 
 std::string App::utc_now_str() {
     time_t now = time(nullptr);
@@ -218,6 +237,7 @@ void App::load_wifi_config() {
 }
 
 bool App::save_wifi_config() {
+    AppLock lk(*this);
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "mode", wifi_mode.c_str());
     cJSON_AddStringToObject(root, "ssid", wifi_ssid.c_str());
@@ -237,6 +257,7 @@ bool App::save_wifi_config() {
 #if !CONFIG_ERS_QEMU_TEST
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg;
+    AppLock lk(g_app);
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_START) {
             // connection is requested explicitly after start
@@ -256,28 +277,48 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 }
 
 static bool wifi_start_sta_once(App *app, int timeout_ms) {
+    std::string ssid, password;
+    {
+        AppLock lk(*app);
+        ssid = app->wifi_ssid;
+        password = app->wifi_password;
+    }
     wifi_config_t cfg = {};
-    strncpy((char *)cfg.sta.ssid, app->wifi_ssid.c_str(), sizeof(cfg.sta.ssid));
-    strncpy((char *)cfg.sta.password, app->wifi_password.c_str(), sizeof(cfg.sta.password));
+    strncpy((char *)cfg.sta.ssid, ssid.c_str(), sizeof(cfg.sta.ssid));
+    strncpy((char *)cfg.sta.password, password.c_str(), sizeof(cfg.sta.password));
     cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
     cfg.sta.pmf_cfg.capable = true;
     esp_wifi_set_config(WIFI_IF_STA, &cfg);
     esp_wifi_disconnect();
     esp_wifi_connect();
     int waited = 0;
-    while (!app->wifi_sta_connected && waited < timeout_ms) {
+    while (waited < timeout_ms) {
+        bool connected;
+        {
+            AppLock lk(*app);
+            connected = app->wifi_sta_connected;
+        }
+        if (connected) {
+            return true;
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
         waited += 100;
     }
-    return app->wifi_sta_connected;
+    return false;
 }
 
 static void wifi_start_ap_mode(App *app) {
+    std::string ap_ssid, ap_password;
+    {
+        AppLock lk(*app);
+        ap_ssid = app->wifi_ap_ssid;
+        ap_password = app->wifi_ap_password;
+    }
     wifi_config_t ap_cfg = {};
-    strncpy((char *)ap_cfg.ap.ssid, app->wifi_ap_ssid.c_str(), sizeof(ap_cfg.ap.ssid));
-    ap_cfg.ap.ssid_len = (uint8_t)app->wifi_ap_ssid.size();
-    if (!app->wifi_ap_password.empty()) {
-        strncpy((char *)ap_cfg.ap.password, app->wifi_ap_password.c_str(),
+    strncpy((char *)ap_cfg.ap.ssid, ap_ssid.c_str(), sizeof(ap_cfg.ap.ssid));
+    ap_cfg.ap.ssid_len = (uint8_t)ap_ssid.size();
+    if (!ap_password.empty()) {
+        strncpy((char *)ap_cfg.ap.password, ap_password.c_str(),
                 sizeof(ap_cfg.ap.password));
         ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
     } else {
@@ -288,15 +329,19 @@ static void wifi_start_ap_mode(App *app) {
     esp_wifi_set_mode(WIFI_MODE_AP);
     esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
     esp_wifi_start();
-    app->active_wifi_mode = "ap";
-    app->wifi_ap_mode = true;
-    ESP_LOGI(TAG, "WIFI AP OK %s 192.168.4.1", app->wifi_ap_ssid.c_str());
+    {
+        AppLock lk(*app);
+        app->active_wifi_mode = "ap";
+        app->wifi_ap_mode = true;
+    }
+    ESP_LOGI(TAG, "WIFI AP OK %s 192.168.4.1", ap_ssid.c_str());
 }
 #else
 static void qemu_eth_event_handler(void *arg, esp_event_base_t base, int32_t id,
                                    void *data) {
     (void)arg;
     if (base == IP_EVENT && id == IP_EVENT_ETH_GOT_IP) {
+        AppLock lk(g_app);
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         char buf[32];
         snprintf(buf, sizeof(buf), IPSTR, IP2STR(&ev->ip_info.ip));
@@ -308,7 +353,10 @@ static void qemu_eth_event_handler(void *arg, esp_event_base_t base, int32_t id,
     } else if (base == ETH_EVENT && id == ETHERNET_EVENT_CONNECTED) {
         ESP_LOGI(TAG, "ETH LINK UP");
     } else if (base == ETH_EVENT && id == ETHERNET_EVENT_DISCONNECTED) {
-        g_app.wifi_sta_connected = false;
+        {
+            AppLock lk(g_app);
+            g_app.wifi_sta_connected = false;
+        }
         ESP_LOGW(TAG, "ETH LINK DOWN");
     }
 }
@@ -354,11 +402,17 @@ static void init_qemu_ethernet(App *app) {
         return;
     }
     int waited = 0;
-    while (!app->wifi_sta_connected && waited < 10000) {
+    bool connected = false;
+    while (waited < 10000) {
+        {
+            AppLock lk(*app);
+            connected = app->wifi_sta_connected;
+        }
+        if (connected) break;
         vTaskDelay(pdMS_TO_TICKS(100));
         waited += 100;
     }
-    if (!app->wifi_sta_connected) {
+    if (!connected) {
         ESP_LOGE(TAG, "ETH DHCP timeout");
     }
 }
@@ -489,6 +543,7 @@ static bool parse_sensor_payload(const std::string &payload, double *temp,
 }
 
 void App::on_mqtt_message(const std::string &topic, const std::string &payload) {
+    AppLock lk(*this);
     if (topic == MQTT_TOPIC_WIND) {
         cJSON *data = cJSON_Parse(payload.c_str());
         if (!data || !cJSON_IsObject(data)) {
@@ -614,32 +669,42 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
     (void)base;
     esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
     switch ((esp_mqtt_event_id_t)event_id) {
-        case MQTT_EVENT_CONNECTED:
+        case MQTT_EVENT_CONNECTED: {
             s_mqtt_connected = true;
             esp_mqtt_client_subscribe(event->client, MQTT_TOPIC, 0);
             esp_mqtt_client_subscribe(event->client, MQTT_TOPIC_WIND, 0);
-            g_app.has_error = !g_app.has_temp;
-            if (g_app.has_temp) g_app.last_error.clear();
-            else g_app.last_error = "en attente MQTT";
+            {
+                AppLock lk(g_app);
+                g_app.has_error = !g_app.has_temp;
+                if (g_app.has_temp) g_app.last_error.clear();
+                else g_app.last_error = "en attente MQTT";
+            }
             ESP_LOGI(TAG, "MQTT OK %s", MQTT_HOST);
             break;
-        case MQTT_EVENT_DISCONNECTED:
+        }
+        case MQTT_EVENT_DISCONNECTED: {
             s_mqtt_connected = false;
-            g_app.has_error = true;
-            g_app.last_error = "MQTT déconnecté";
+            {
+                AppLock lk(g_app);
+                g_app.has_error = true;
+                g_app.last_error = "MQTT déconnecté";
+            }
             ESP_LOGW(TAG, "MQTT LOST");
             break;
+        }
         case MQTT_EVENT_DATA: {
             std::string topic(event->topic, event->topic_len);
             std::string payload(event->data, event->data_len);
             g_app.on_mqtt_message(topic, payload);
             break;
         }
-        case MQTT_EVENT_ERROR:
+        case MQTT_EVENT_ERROR: {
             s_mqtt_connected = false;
+            AppLock lk(g_app);
             g_app.has_error = true;
             g_app.last_error = "MQTT erreur";
             break;
+        }
         default:
             break;
     }
@@ -647,8 +712,13 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
 
 void App::handle_mqtt() {
     int64_t now = now_ms();
+    bool wifi_connected;
+    {
+        AppLock lk(*this);
+        wifi_connected = wifi_sta_connected;
+    }
     if (!s_mqtt_client) {
-        if (wifi_sta_connected) {
+        if (wifi_connected) {
             static int64_t next_mqtt_ms = 0;
             if (now < next_mqtt_ms) return;
             esp_mqtt_client_config_t cfg = {};
@@ -667,11 +737,12 @@ void App::handle_mqtt() {
         }
         return;
     }
-    if (!wifi_sta_connected) {
+    if (!wifi_connected) {
         esp_mqtt_client_stop(s_mqtt_client);
         esp_mqtt_client_destroy(s_mqtt_client);
         s_mqtt_client = nullptr;
         s_mqtt_connected = false;
+        AppLock lk(*this);
         has_error = true;
         last_error = "MQTT déconnecté";
     }
@@ -679,6 +750,7 @@ void App::handle_mqtt() {
 
 // ---------------------------------------------------------------- config persistence
 void App::save_config() {
+    AppLock lk(*this);
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "control_mode", control_mode.c_str());
     cJSON_AddStringToObject(root, "web_password", web_password.c_str());
@@ -1094,6 +1166,7 @@ static bool parse_dn_params(const std::map<std::string, std::string> &params,
 }
 
 bool App::apply_mpc_config(const std::map<std::string, std::string> &params) {
+    AppLock lk(*this);
     MPCVals nv = mpc_vals;
     ModeThermal nm[3] = {copy_mode_params(0), copy_mode_params(1), copy_mode_params(2)};
     int nhyst_enabled = hyst_enabled;
@@ -1260,6 +1333,7 @@ bool App::apply_mpc_config(const std::map<std::string, std::string> &params) {
 }
 
 bool App::apply_security_config(const std::map<std::string, std::string> &params) {
+    AppLock lk(*this);
     bool changed = false;
     if (params.count("web_watchdog_enabled")) {
         int v;
@@ -1307,6 +1381,7 @@ bool App::apply_security_config(const std::map<std::string, std::string> &params
 }
 
 bool App::apply_auto_config(const std::map<std::string, std::string> &params) {
+    AppLock lk(*this);
     bool changed = false;
     bool mode_changed = false;
     int new_mode = auto_mode;
@@ -1377,6 +1452,7 @@ bool App::apply_auto_config(const std::map<std::string, std::string> &params) {
 }
 
 bool App::apply_day_night_config(const std::map<std::string, std::string> &params) {
+    AppLock lk(*this);
     DnConfig new_dn;
     bool dn_changed = false;
     std::string err;
@@ -1445,6 +1521,7 @@ bool App::apply_day_night_config(const std::map<std::string, std::string> &param
 }
 
 bool App::enter_stop_mode() {
+    AppLock lk(*this);
     bool was_stop = (control_mode == "stop");
     control_mode = "stop";
     has_next_periodic = false;
@@ -1472,6 +1549,7 @@ bool App::enter_stop_mode() {
 }
 
 bool App::schedule_command(const std::map<std::string, std::string> &params) {
+    AppLock lk(*this);
     auto im = params.find("mode");
     auto is = params.find("consigne");
     int mode = -1, setpoint = -1;
@@ -1897,6 +1975,7 @@ void App::stamp_boot_log() {
 
 // ---------------------------------------------------------------- auth
 bool App::password_ok(const std::string &candidate) const {
+    AppLock lk(*this);
     const std::string &b = web_password;
     if (candidate.size() != b.size()) return false;
     unsigned char diff = 0;
@@ -1907,6 +1986,7 @@ bool App::password_ok(const std::string &candidate) const {
 }
 
 std::string App::create_session() {
+    AppLock lk(*this);
     int64_t now = now_ms();
     sessions.erase(std::remove_if(sessions.begin(), sessions.end(),
                                   [&](const Session &s) {
@@ -1934,6 +2014,7 @@ std::string App::create_session() {
 }
 
 bool App::session_valid(const std::string &token) {
+    AppLock lk(*this);
     if (token.empty()) return false;
     int64_t now = now_ms();
     for (auto it = sessions.begin(); it != sessions.end(); ++it) {
@@ -1950,12 +2031,14 @@ bool App::session_valid(const std::string &token) {
 }
 
 void App::destroy_session(const std::string &token) {
+    AppLock lk(*this);
     sessions.erase(std::remove_if(sessions.begin(), sessions.end(),
                                   [&](const Session &s) { return s.token == token; }),
                    sessions.end());
 }
 
 void App::invalidate_sessions_except(const std::string &keep) {
+    AppLock lk(*this);
     sessions.erase(std::remove_if(sessions.begin(), sessions.end(),
                                   [&](const Session &s) { return s.token != keep; }),
                    sessions.end());
@@ -2038,6 +2121,7 @@ static void add_str_or_null(cJSON *obj, const char *key, const std::string &v) {
 }
 
 std::string App::stream_data_json(bool is_admin, bool full) {
+    AppLock lk(*this);
     int64_t now = now_ms();
     cJSON *root = cJSON_CreateObject();
     add_str_or_null(root, "utc", utc_now_str());
@@ -2199,6 +2283,7 @@ std::string App::stream_data_json(bool is_admin, bool full) {
 }
 
 std::string App::stream_history_json(int part) {
+    AppLock lk(*this);
     int64_t now = now_ms();
     int win_s = (int)(HISTORY_WINDOW_MS / 1000);
     int start = (history_head - history_count) % HISTORY_MAX_SAMPLES;
@@ -2256,6 +2341,79 @@ static void send_ers_group(int mode, int setpoint) {
     tx.send_group(mode, setpoint, ERS_BATTERY);
 }
 
+void App::network_loop() {
+    if (!s_sntp_started) {
+        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        esp_netif_sntp_init(&cfg);
+        s_sntp_started = true;
+    }
+    int64_t next_ntp_ms = 0;
+    bool wifi_connected;
+    {
+        AppLock lk(*this);
+        wifi_connected = wifi_sta_connected;
+    }
+    if (wifi_connected) {
+        if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(2000)) == ESP_OK) {
+            {
+                AppLock lk(*this);
+                ntp_synced = true;
+            }
+            next_ntp_ms = now_ms() + 6LL * 3600 * 1000;
+            ESP_LOGI(TAG, "NTP OK %s", utc_now_str().c_str());
+        } else {
+            next_ntp_ms = now_ms() + 10000;
+        }
+    }
+    int64_t next_wifi_ms = now_ms() + 10000;
+    while (true) {
+        int64_t now = now_ms();
+        handle_mqtt();
+        bool ap_mode;
+        {
+            AppLock lk(*this);
+            wifi_connected = wifi_sta_connected;
+            ap_mode = wifi_ap_mode;
+        }
+        if (!ap_mode && !wifi_connected && now >= next_wifi_ms) {
+#if !CONFIG_ERS_QEMU_TEST
+            ESP_LOGI(TAG, "WIFI reconnect...");
+            esp_wifi_disconnect();
+            esp_wifi_connect();
+#endif
+            next_wifi_ms = now + 10000;
+        }
+        if (wifi_connected && now >= next_ntp_ms) {
+            if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(2000)) == ESP_OK) {
+                bool was_synced;
+                {
+                    AppLock lk(*this);
+                    was_synced = ntp_synced;
+                    ntp_synced = true;
+                }
+                if (!was_synced) ESP_LOGI(TAG, "NTP OK %s", utc_now_str().c_str());
+                next_ntp_ms = now_ms() + 6LL * 3600 * 1000;
+            } else {
+                next_ntp_ms = now_ms() + 10000;
+            }
+        }
+        bool reboot = false;
+        {
+            AppLock lk(*this);
+            if (wifi_reboot_ms >= 0 && now_ms() >= wifi_reboot_ms) {
+                wifi_reboot_ms = -1;
+                reboot = true;
+            }
+        }
+        if (reboot) {
+            ESP_LOGI(TAG, "WIFI REBOOT");
+            esp_restart();
+        }
+        esp_task_wdt_reset();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 void App::run_loop() {
     gpio_config_t led_conf = {};
     led_conf.pin_bit_mask = 1ULL << LED_PIN;
@@ -2266,81 +2424,43 @@ void App::run_loop() {
     gpio_config(&led_conf);
     gpio_set_level((gpio_num_t)LED_PIN, LED_OFF);
 
-    // NTP
-    if (!s_sntp_started) {
-        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-        esp_netif_sntp_init(&cfg);
-        s_sntp_started = true;
-    }
-    int64_t next_ntp_ms = 0;
-    if (wifi_sta_connected) {
-        if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(2000)) == ESP_OK) {
-            ntp_synced = true;
-            next_ntp_ms = now_ms() + 6LL * 3600 * 1000;
-            ESP_LOGI(TAG, "NTP OK %s", utc_now_str().c_str());
-        } else {
-            next_ntp_ms = now_ms() + 10000;
-        }
-    }
-    int64_t next_wifi_ms = now_ms() + 10000;
     int64_t next_history_ms = now_ms() + HISTORY_SAMPLE_MS;
     int64_t led_off_ms = -1;
-    static int64_t next_mqtt_retry_ms = 0;
 
-    if (control_mode == "auto" || control_mode == "day_night") {
-        mpc_status = "en attente";
-        next_periodic_ms = now_ms();
-        has_next_periodic = true;
-    } else if (control_mode == "manual") {
-        if (has_manual_command) {
-            has_last_manual_mode = true;
-            last_manual_mode = manual_mode;
-            last_manual_setpoint = manual_setpoint;
+    {
+        AppLock lk(*this);
+        if (control_mode == "auto" || control_mode == "day_night") {
+            mpc_status = "en attente";
+            next_periodic_ms = now_ms();
+            has_next_periodic = true;
+        } else if (control_mode == "manual") {
+            if (has_manual_command) {
+                has_last_manual_mode = true;
+                last_manual_mode = manual_mode;
+                last_manual_setpoint = manual_setpoint;
+                pending_group1.active = true;
+                pending_group1.mode = manual_mode;
+                pending_group1.setpoint = manual_setpoint;
+                pending_group1.source = "manual";
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%s %d%% : reprise manuelle",
+                         mode_name(manual_mode), manual_setpoint);
+                cmd_status = buf;
+            }
+            mpc_status = "Régulation désactivée (manuel)";
+        } else {
             pending_group1.active = true;
-            pending_group1.mode = manual_mode;
-            pending_group1.setpoint = manual_setpoint;
-            pending_group1.source = "manual";
-            char buf[128];
-            snprintf(buf, sizeof(buf), "%s %d%% : reprise manuelle",
-                     mode_name(manual_mode), manual_setpoint);
-            cmd_status = buf;
+            pending_group1.mode = 4;
+            pending_group1.setpoint = 0;
+            pending_group1.source = "stop";
+            cmd_status = "HORS GEL 0% (arrêt) : commande reçue";
+            mpc_status = "Mode Arrêt : HORS GEL 0 % puis plus aucune commande";
         }
-        mpc_status = "Régulation désactivée (manuel)";
-    } else {
-        pending_group1.active = true;
-        pending_group1.mode = 4;
-        pending_group1.setpoint = 0;
-        pending_group1.source = "stop";
-        cmd_status = "HORS GEL 0% (arrêt) : commande reçue";
-        mpc_status = "Mode Arrêt : HORS GEL 0 % puis plus aucune commande";
     }
 
     while (true) {
+        AppLock lk(*this);
         int64_t now = now_ms();
-
-        // MQTT (re)connection
-        if (!wifi_sta_connected && s_mqtt_client) {
-            esp_mqtt_client_stop(s_mqtt_client);
-            esp_mqtt_client_destroy(s_mqtt_client);
-            s_mqtt_client = nullptr;
-            s_mqtt_connected = false;
-            has_error = true;
-            last_error = "MQTT déconnecté";
-        }
-        if (!s_mqtt_client && wifi_sta_connected && now >= next_mqtt_retry_ms) {
-            esp_mqtt_client_config_t cfg = {};
-            cfg.broker.address.uri = MQTT_BROKER_URI;
-            cfg.credentials.client_id = MQTT_CLIENT_ID;
-            cfg.session.keepalive = MQTT_KEEPALIVE;
-            s_mqtt_client = esp_mqtt_client_init(&cfg);
-            if (s_mqtt_client) {
-                esp_mqtt_client_register_event(s_mqtt_client, MQTT_EVENT_ANY,
-                                               mqtt_event_handler, nullptr);
-                esp_mqtt_client_start(s_mqtt_client);
-            } else {
-                next_mqtt_retry_ms = now + MQTT_RECONNECT_MS;
-            }
-        }
 
         if (mqtt_event_pending) {
             mqtt_event_pending = false;
@@ -2616,7 +2736,9 @@ void App::run_loop() {
                          ERS_BATTERY);
             }
             int64_t cmd_start_us = now_us();
+            lk.unlock();
             send_ers_group(mode, setpoint);
+            lk.lock();
             pending_group2.active = true;
             pending_group2.mode = mode;
             pending_group2.setpoint = setpoint;
@@ -2629,7 +2751,9 @@ void App::run_loop() {
             int setpoint = pending_group2.setpoint;
             std::string source = pending_group2.source;
             pending_group2.active = false;
+            lk.unlock();
             send_ers_group(mode, setpoint);
+            lk.lock();
             char buf[200];
             if (source == "manual") {
                 snprintf(buf, sizeof(buf), "%s %d%% : envoyé (2 groupes)",
@@ -2673,39 +2797,12 @@ void App::run_loop() {
 
         update_estimator(now_ms());
 
-        if (!wifi_ap_mode && !wifi_sta_connected && now_ms() >= next_wifi_ms) {
-#if !CONFIG_ERS_QEMU_TEST
-            ESP_LOGI(TAG, "WIFI reconnect...");
-            esp_wifi_disconnect();
-            esp_wifi_connect();
-#endif
-            next_wifi_ms = now_ms() + 10000;
-        }
-
-        if (wifi_sta_connected) {
-            int64_t tnow = now_ms();
-            if (tnow >= next_ntp_ms) {
-                if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(2000)) == ESP_OK) {
-                    if (!ntp_synced) ESP_LOGI(TAG, "NTP OK %s", utc_now_str().c_str());
-                    ntp_synced = true;
-                    next_ntp_ms = now_ms() + 6LL * 3600 * 1000;
-                } else {
-                    next_ntp_ms = now_ms() + 10000;
-                }
-            }
-        }
-
         if (ntp_synced && !boot_log_stamped) {
             stamp_boot_log();
         }
 
-        if (wifi_reboot_ms >= 0 && now_ms() >= wifi_reboot_ms) {
-            wifi_reboot_ms = -1;
-            ESP_LOGI(TAG, "WIFI REBOOT");
-            esp_restart();
-        }
-
         esp_task_wdt_reset();
+        lk.unlock();
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
