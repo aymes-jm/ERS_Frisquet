@@ -1,0 +1,23 @@
+menu "Frisquet ERS Control"
+
+    config ERS_QEMU_TEST
+        bool "Mode test QEMU (Ethernet OpenCores, MQTT vers l'hote QEMU)"
+        default n
+        select ETH_ENABLED
+        select ETH_USE_OPENETH
+        help
+            Active un chemin reseau de test pour l'emulateur QEMU Espressif.
+            Le firmware initialise le controleur Ethernet OpenCores (open_eth)
+            au lieu du WiFi et utilise par defaut le broker MQTT slirp
+            10.0.2.2:1883. Cette option ne doit pas etre activee pour un
+            firmware destine a un ESP32 reel.
+
+    config ERS_QEMU_MQTT_URI
+        string "URI du broker MQTT en mode QEMU"
+        default "mqtt://10.0.2.2:1883"
+        depends on ERS_QEMU_TEST
+        help
+            URI MQTT utilisee lorsque le mode test QEMU est actif.
+            10.0.2.2 correspond a l'hote vu depuis le reseau slirp de QEMU.
+
+endmenu

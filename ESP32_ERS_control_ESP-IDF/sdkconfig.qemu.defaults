@@ -1,0 +1,9 @@
+# Configuration supplementaire pour les tests dans QEMU.
+# Utiliser avec :
+#   idf.py -B build_qemu -DSDKCONFIG=build_qemu/sdkconfig \
+#       -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu.defaults" build
+CONFIG_ERS_QEMU_TEST=y
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_ETH_OPENETH_DMA_RX_BUFFER_NUM=4
+CONFIG_ETH_OPENETH_DMA_TX_BUFFER_NUM=1
+CONFIG_ETH_USE_SPI_ETHERNET=n

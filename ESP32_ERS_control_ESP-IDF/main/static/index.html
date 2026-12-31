@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<noscript><meta http-equiv="refresh" content="3"></noscript>
+<title>Frisquet-ERS-control</title>
+<link rel="stylesheet" href="/style.css?v=7">
+</head>
+<body>
+<div class="wrap">
+<h1>Frisquet-ERS-control</h1>
+<p class="clock">Heure UTC : <span id="utc">--</span></p>
+<p class="sub" style="text-align:center"><a href="/etat">État et mémoire</a> · <a href="/aide">Explications des paramètres</a></p>
+
+<div class="card summary-card">
+<div class="summary-item"><span class="summary-label">Mode de fonctionnement</span><span id="summary_mode" class="summary-value summary-mode">--</span></div>
+<div class="summary-item"><span class="summary-label">Température intérieure</span><span id="summary_tint" class="summary-value">--</span></div>
+<div class="summary-item"><span class="summary-label">Consigne courante</span><span id="summary_setpoint" class="summary-value">--</span></div>
+<div class="summary-item"><span class="summary-label">Commande courante</span><span id="summary_cmd" class="summary-value">--</span></div>
+</div>
+
+<div class="card" id="auth_card">
+<div id="login_view">
+<h2>Accès administrateur</h2>
+<p class="sub">Mode standard : visualisation uniquement. Connectez-vous en administrateur pour modifier les paramètres ou envoyer des commandes.</p>
+<form id="form-login" method="post" action="/login">
+<label>Mot de passe : <input id="login_password" name="password" type="password" maxlength="64" autocomplete="current-password" required></label>
+<div class="btn-row">
+<button type="submit">Se connecter</button>
+<span id="login_msg" class="sub"></span>
+</div>
+</form>
+</div>
+<div id="admin_view" hidden>
+<div class="line">Mode : <span class="ok">ADMIN</span> — modification des paramètres et envoi de commandes autorisés.
+<form id="form-logout" method="post" action="/logout" class="inline-form">
+<button type="submit" class="secondary">Repasser en mode Standard</button>
+</form>
+</div>
+<h2 style="margin-top:12px">Changer le mot de passe</h2>
+<form id="form-password" method="post" action="/password">
+<label>Nouveau mot de passe : <input id="new_password" name="new_password" type="password" minlength="1" maxlength="64" autocomplete="new-password" required></label>
+<div class="btn-row">
+<button type="submit">Changer le mot de passe</button>
+<span id="password_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub" id="password_msg"></p>
+</div>
+</div>
+
+<div class="admin-only tabs" id="admin_tabs" role="tablist" aria-label="Paramètres administrateur" hidden>
+<button type="button" class="tab-btn active" id="tab_btn_modes" role="tab" aria-selected="true">Modes</button>
+<button type="button" class="tab-btn" id="tab_btn_security" role="tab" aria-selected="false">Sécurité</button>
+<button type="button" class="tab-btn" id="tab_btn_wifi" role="tab" aria-selected="false">Wifi</button>
+</div>
+
+<div class="card admin-only" id="mode_card" hidden>
+<h2>Mode de fonctionnement</h2>
+<p class="sub">Mode actif : <span id="mode_active" class="val">--</span>. Sélectionnez le mode souhaité ci-dessous, renseignez ses paramètres puis cliquez sur le bouton d'application.</p>
+<div class="mode-picker" role="radiogroup" aria-label="Mode de fonctionnement">
+<label class="mode-option" id="opt_stop"><input type="radio" name="op_mode" id="op_mode_stop" value="stop"><span class="mode-option-body"><span class="mode-option-title">Arrêt</span><span class="mode-option-desc">HORS GEL 0 % puis plus aucun envoi</span></span></label>
+<label class="mode-option" id="opt_manual"><input type="radio" name="op_mode" id="op_mode_manual" value="manual"><span class="mode-option-body"><span class="mode-option-title">Manuel</span><span class="mode-option-desc">Commande ERS directe, répétée toutes les 10 min</span></span></label>
+<label class="mode-option" id="opt_auto"><input type="radio" name="op_mode" id="op_mode_auto" value="auto" checked><span class="mode-option-body"><span class="mode-option-title">Régulation</span><span class="mode-option-desc">MPC avec une consigne unique</span></span></label>
+<label class="mode-option" id="opt_day_night"><input type="radio" name="op_mode" id="op_mode_day_night" value="day_night"><span class="mode-option-body"><span class="mode-option-title">Jour/Nuit</span><span class="mode-option-desc">MPC avec consignes jour et nuit et transitions progressives</span></span></label>
+</div>
+<div class="mode-panel" id="panel-stop">
+<h3>Mode Arrêt</h3>
+<p class="sub">Au passage en mode Arrêt, une commande HORS GEL 0 % est envoyée (deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée.</p>
+<form id="form-stop" method="get" action="/stop" class="mode-form">
+<div class="btn-row">
+<button type="submit" class="secondary mode-apply">Activer l'arrêt</button>
+<span id="stop_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<div class="mode-panel" id="panel-manual" hidden>
+<h3>Mode Manuel (débraye le MPC)</h3>
+<p class="sub">La commande choisie est envoyée immédiatement puis répétée toutes les 10 min.</p>
+<form id="form-manual" method="get" action="/cmd" class="mode-form">
+<label>Mode de commande ERS : <select id="mode" name="mode"><option value="0" selected>ECO / réduit</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<label>Consigne (%) : <input id="consigne" name="consigne" type="number" min="0" max="100" step="1" value="0"></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Envoyer en manuel</button>
+<span id="manual_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<div class="mode-panel" id="panel-auto">
+<h3>Mode Régulation (consigne unique)</h3>
+<p class="sub">Le MPC régule la température intérieure autour d'une consigne unique.</p>
+<form id="form-auto" method="get" action="/auto" class="mode-form">
+<label>Température intérieure demandée (°C) : <input id="auto_setpoint" name="consigne" type="number" min="5" max="30" step="0.1" value="18.0"></label>
+<label>Commande max (%) : <input id="max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
+<label>Mode de commande ERS : <select id="auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Activer la régulation</button>
+<span id="auto_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<div class="mode-panel" id="panel-day_night" hidden>
+<h3>Mode Jour/Nuit (régulation MPC à consigne variable)</h3>
+<p class="sub">Les heures de changement sont en UTC. La montée nuit→jour est centrée sur l'heure de changement et évolue par pas à pente constante ; le passage jour→nuit est direct (sans rampe).</p>
+<form id="form-day_night" method="get" action="/day_night" class="mode-form">
+<label>Consigne jour (°C) : <input id="dn_day_setpoint" name="dn_day_setpoint" type="number" min="5" max="30" step="0.1" value="20.0"></label>
+<label>Consigne nuit (°C) : <input id="dn_night_setpoint" name="dn_night_setpoint" type="number" min="5" max="30" step="0.1" value="17.0"></label>
+<label>Passage nuit→jour (UTC) : <input id="dn_day_start" name="dn_day_start" type="time" value="07:00"></label>
+<label>Passage jour→nuit (UTC) : <input id="dn_night_start" name="dn_night_start" type="time" value="22:00"></label>
+<label>Durée rampe nuit→jour (h) : <input id="dn_transition_h" name="dn_transition_h" type="number" min="0.5" max="12.0" step="0.5" value="3.0"></label>
+<label>Nombre de pas de la rampe : <input id="dn_steps" name="dn_steps" type="number" min="1" max="24" step="1" value="4"></label>
+<label>Commande max (%) : <input id="dn_max_cmd" name="max_cmd" type="number" min="0" max="100" step="1" value="100"></label>
+<label>Mode de commande ERS : <select id="dn_auto_mode" name="mode"><option value="0" selected>ECO / réduit (défaut)</option><option value="3">CONFORT</option><option value="4">HORS GEL</option></select></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Activer Jour/Nuit</button>
+<span id="dn_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+</div>
+<p class="sub" id="auto_msg"></p>
+</div>
+
+<div class="card admin-only" id="security_card" hidden>
+<h2>Sécurité</h2>
+<p class="sub">Mesures de sécurité automatiques : le passage en mode Arrêt envoie une commande HORS GEL 0 % (deux groupes ERS) puis plus aucune commande.</p>
+<form id="form-security" method="get" action="/security" class="mode-form">
+<label>Veille web active : <select id="sec_web_enabled" name="web_watchdog_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Arrêt si aucune connexion web depuis (h) : <input id="sec_web_hours" name="web_watchdog_hours" type="number" min="1" max="720" step="1" value="24"></label>
+<label>Seuil température actif : <select id="sec_temp_enabled" name="temp_stop_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Arrêt si température intérieure &gt; (°C) : <input id="sec_temp_c" name="temp_stop_c" type="number" min="5" max="40" step="0.1" value="20.0"></label>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Appliquer la sécurité</button>
+<span id="security_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub" id="security_msg"></p>
+<p class="line">Dernier arrêt de sécurité : <span id="safety_status" class="val">Aucune</span></p>
+</div>
+
+<div class="card admin-only" id="wifi_card" hidden>
+<h2>Wifi</h2>
+<form id="form-wifi" method="post" action="/wifi" class="mode-form">
+<label>Mode : <select id="wifi_mode" name="mode"><option value="sta" selected>STA (connexion au réseau)</option><option value="ap">AP (point d'accès)</option></select></label>
+<div id="wifi_sta_fields">
+<h3>Réseau STA</h3>
+<label>Réseau STA (SSID) : <input id="wifi_ssid" name="ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe STA : <input id="wifi_password" name="password" type="password" maxlength="64" autocomplete="new-password" placeholder="vide = conserver"></label>
+</div>
+<div id="wifi_ap_fields">
+<h3>Point d'accès AP</h3>
+<label>Nom réseau AP (SSID) : <input id="wifi_ap_ssid" name="ap_ssid" type="text" maxlength="32" autocomplete="off" required></label>
+<label>Mot de passe AP : <input id="wifi_ap_password" name="ap_password" type="password" maxlength="63" autocomplete="new-password" placeholder="vide = conserver (8..63 caractères)"></label>
+</div>
+<div class="btn-row">
+<button type="submit" class="mode-apply">Enregistrer et redémarrer</button>
+<span id="wifi_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub" id="wifi_msg"></p>
+<p class="sub">Le mode STA tente la connexion 3 fois puis bascule automatiquement en mode AP en cas d'échec. La validation mémorise tous les paramètres et redémarre l'ESP32. Les mots de passe ne sont jamais réaffichés.</p>
+</div>
+
+<div class="card">
+<h2>Régulation MPC</h2>
+<p class="line">Mode de fonctionnement : <span id="control_mode" class="val">--</span> | Modèle : <span id="mpc_model" class="val">--</span> | Capteur intérieur : <span id="indoor_state" class="val">--</span> | Extérieur : <span id="outdoor_state" class="val">--</span></p>
+<p class="line">Statut : <span id="mpc_status" class="val">--</span></p>
+<p class="line">Commande active : <span id="active_cmd" class="val">--</span> % | Tchauffage : <span id="active_tw" class="val">--</span> °C | Prochaine commande : <span id="next_cmd" class="val">--</span></p>
+<p class="line">Circulateur (cyclage) : <span id="circulator_state" class="val">--</span> | Tendance Text utilisée : <span id="text_trend" class="val">--</span></p>
+<p class="line">Jour/Nuit : phase <span id="dn_phase" class="val">--</span> | consigne courante <span id="dn_current" class="val">--</span> °C | jour <span id="dn_day_lbl" class="val">--</span> °C (passage <span id="dn_day_start_lbl" class="val">--</span> UTC) | nuit <span id="dn_night_lbl" class="val">--</span> °C (passage <span id="dn_night_start_lbl" class="val">--</span> UTC)</p>
+<p class="line">Commande : <span id="cmd_status">Aucune commande</span></p>
+<p class="line">Temps depuis la dernière commande : <span id="elapsed">--</span></p>
+</div>
+
+<div class="card">
+<h2>Environnement intérieur</h2>
+<p class="line">Intérieur : Température : <span class="val" id="int_temp">--</span> °C | Humidité : <span class="val" id="int_hum">--</span> % | Pression : <span class="val" id="int_press">--</span> hPa</p>
+<p class="sub">Lectures valides : <span id="valid_count">0</span> | Dernière lecture UTC : <span id="last_read_utc">--</span></p>
+</div>
+
+<div class="card">
+<h2>Environnement extérieur</h2>
+<p class="line">Extérieur : Température : <span class="val" id="ext_temp">--</span> <span id="ext_unit">°C</span> | Humidité : <span class="val" id="ext_hum">--</span> %</p>
+<p class="line">Vent : actuel <span class="val" id="wind_act">--</span> <span id="wind_unit">m/s</span> | moyen <span class="val" id="wind_avg">--</span> | rafale <span class="val" id="wind_max">--</span> | direction <span class="val" id="wind_dir">--</span></p>
+<p class="sub">Dernière lecture extérieure UTC : <span id="ext_last_utc">--</span></p>
+</div>
+
+<div class="card admin-only" id="mpc_config_card" hidden>
+<h2>Configuration MPC</h2>
+<form id="form-config" method="get" action="/config" class="grid">
+<div class="cfg-group">
+<h3>Horizons et retard</h3>
+<div class="cfg-row">
+<label>Horizon prédiction Np (pas) : <input id="cfg_n_pred" name="n_pred" type="number" min="1" max="48" step="1" value="12"></label>
+<label>Horizon commande Nu (pas) : <input id="cfg_n_ctrl" name="n_ctrl" type="number" min="1" max="24" step="1" value="6"></label>
+<label>Retard d (pas) : <input id="cfg_delay_samples" name="delay_samples" type="number" min="0" max="24" step="1" value="0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Modèle extérieur (commun)</h3>
+<div class="cfg-row">
+<label>Constante extérieur (h) : <input id="cfg_tau_outdoor_h" name="tau_outdoor_h" type="number" min="4.0" max="72.0" step="0.5" value="18.0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Cyclage du circulateur (hystérésis)</h3>
+<div class="cfg-row">
+<label>Cyclage activé : <select id="cfg_hyst_enabled" name="hyst_enabled"><option value="1" selected>Oui</option><option value="0">Non</option></select></label>
+<label>Demi-bande ΔT (°C) : <input id="cfg_hyst_delta_c" name="hyst_delta_c" type="number" min="0.1" max="2.0" step="0.1" value="0.2"></label>
+<label>Durée min marche (min) : <input id="cfg_hyst_min_on_min" name="hyst_min_on_min" type="number" min="0" max="120" step="10" value="10"></label>
+<label>Durée min arrêt (min) : <input id="cfg_hyst_min_off_min" name="hyst_min_off_min" type="number" min="0" max="120" step="10" value="10"></label>
+<label>Commande min active (%) : <input id="cfg_hyst_min_cmd_pct" name="hyst_min_cmd_pct" type="number" min="0" max="50" step="1" value="10"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Prédiction de la température extérieure</h3>
+<div class="cfg-row">
+<label>Durée d'historique Text (h) : <input id="cfg_text_trend_window_h" name="text_trend_window_h" type="number" min="0.5" max="6.0" step="0.5" value="2.0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Mode ECO — modèle thermique</h3>
+<div class="cfg-row">
+<label>Constante chauffage (h) : <input id="cfg_tau_heating_h_eco" name="tau_heating_h_eco" type="number" min="0.5" max="12.0" step="0.1" value="2.0"></label>
+<label>Gain K_h : <input id="cfg_gain_heating_eco" name="gain_heating_eco" type="number" min="0.05" max="0.95" step="0.01" value="0.35"></label>
+<label>Gain K_o : <input id="cfg_gain_outdoor_eco" name="gain_outdoor_eco" type="number" min="0.05" max="0.95" step="0.01" value="0.65"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Mode CONFORT — modèle thermique</h3>
+<div class="cfg-row">
+<label>Constante chauffage (h) : <input id="cfg_tau_heating_h_confort" name="tau_heating_h_confort" type="number" min="0.5" max="12.0" step="0.1" value="2.0"></label>
+<label>Gain K_h : <input id="cfg_gain_heating_confort" name="gain_heating_confort" type="number" min="0.05" max="0.95" step="0.01" value="0.35"></label>
+<label>Gain K_o : <input id="cfg_gain_outdoor_confort" name="gain_outdoor_confort" type="number" min="0.05" max="0.95" step="0.01" value="0.65"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Mode HORS GEL — modèle thermique</h3>
+<div class="cfg-row">
+<label>Constante chauffage (h) : <input id="cfg_tau_heating_h_hors_gel" name="tau_heating_h_hors_gel" type="number" min="0.5" max="12.0" step="0.1" value="2.0"></label>
+<label>Gain K_h : <input id="cfg_gain_heating_hors_gel" name="gain_heating_hors_gel" type="number" min="0.05" max="0.95" step="0.01" value="0.35"></label>
+<label>Gain K_o : <input id="cfg_gain_outdoor_hors_gel" name="gain_outdoor_hors_gel" type="number" min="0.05" max="0.95" step="0.01" value="0.65"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Pondération prédiction</h3>
+<div class="cfg-row">
+<label>Base poids prédiction : <input id="cfg_pred_weight_base" name="pred_weight_base" type="number" min="1.0" max="3.0" step="0.01" value="1.35"></label>
+<label>Gain poids prédiction : <input id="cfg_pred_weight_gain" name="pred_weight_gain" type="number" min="1.0" max="500.0" step="1.0" value="75.0"></label>
+</div>
+</div>
+<div class="cfg-group">
+<h3>Pondération commande</h3>
+<div class="cfg-row">
+<label>Base poids commande : <input id="cfg_cmd_weight_base" name="cmd_weight_base" type="number" min="0.3" max="1.0" step="0.01" value="0.8"></label>
+<label>Gain poids commande : <input id="cfg_cmd_weight_gain" name="cmd_weight_gain" type="number" min="0.001" max="5.0" step="0.001" value="0.075"></label>
+<label>Poids niveau commande : <input id="cfg_level_weight" name="level_weight" type="number" min="0.0" max="0.5" step="0.001" value="0.005"></label>
+</div>
+</div>
+<div class="btn-row">
+<button type="submit">Appliquer la configuration MPC</button>
+<span id="config_state" class="apply-state state-standby">standby</span>
+</div>
+</form>
+<p class="sub admin-only" id="config_msg" hidden></p>
+</div>
+
+<div class="card">
+<h2>Monitoring (3 dernières heures)</h2>
+<h3 class="chart-title">Températures (Tint / Text)</h3>
+<canvas id="chart-temp" width="900" height="270"></canvas>
+<h3 class="chart-title">Commande chaudière et Tchauffage théorique</h3>
+<canvas id="chart-cmd" width="900" height="270"></canvas>
+</div>
+
+<div class="card">
+<h2>Estimation des paramètres du modèle (information)</h2>
+<p class="sub">Estimations par moindres carrés à titre indicatif, non utilisées par la régulation. Incertitude affichée : ±1 écart-type. Chauffage : uniquement les phases avec commande &gt; 10 %. Extérieur : uniquement les variations significatives de Text (≥ 0,5 °C/h).</p>
+<p class="line"><b>Chauffage</b> — Constante de temps : <span id="est_tau_h" class="val">--</span> | Gain K_h : <span id="est_kh" class="val">--</span></p>
+<p class="line"><b>Extérieur</b> — Constante de temps : <span id="est_tau_o" class="val">--</span> | Gain K_o : <span id="est_ko" class="val">--</span></p>
+<p class="sub" id="est_samples">Échantillons : chauffage 0 (en cours), extérieur 0 (en cours) — minimum 12 par estimation.</p>
+</div>
+
+</div>
+<script src="/app_0.js?v=8"></script>
+<script src="/app_1.js?v=8"></script>
+<script src="/app_2.js?v=8"></script>
+<script src="/app_3.js?v=8"></script>
+<script src="/app_4.js?v=8"></script>
+</body>
+</html>

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frisquet-ERS-control — Aide</title>
+<link rel="stylesheet" href="/style.css?v=7">
+</head>
+<body>
+<div class="wrap">
+<p class="sub"><a href="/">← Retour</a></p>
+<div class="card">
+<h2>Explications des paramètres</h2>
+<h3 class="explain-title">Modes de fonctionnement</h3>
+<ul class="explain">
+<li><b>Arrêt</b> : au passage dans ce mode, une commande HORS GEL (4) à 0 % est envoyée (commande logique en deux groupes ERS espacés de 30 s), puis plus aucune commande n'est envoyée. Le mode est conservé au redémarrage (une commande HORS GEL 0 % est alors émise au démarrage).</li>
+<li><b>Manuel</b> : mode ERS (ECO, CONFORT ou HORS GEL) et consigne en % (0 à 100). Le MPC est désactivé ; la commande est envoyée immédiatement puis répétée toutes les 10 min.</li>
+<li><b>Régulation</b> : régulation MPC avec une consigne unique de température intérieure (5 à 30 °C), la commande maximale et le mode de commande ERS choisi.</li>
+<li><b>Jour/Nuit</b> : régulation MPC avec une consigne de jour et une consigne de nuit. Deux heures UTC de changement sont définies : passage nuit→jour (défaut 07:00) et passage jour→nuit (défaut 22:00). Seule la montée nuit→jour (consigne basse vers consigne haute) s'effectue en rampe : plage de durée configurable (3 h par défaut) centrée sur l'heure de passage, avec des paliers réguliers à pente constante (4 par défaut). Le passage jour→nuit (consigne haute vers consigne basse) est direct, sans rampe : le chauffage est coupé et l'inertie thermique du logement assure la descente progressive. La rampe de montée ne doit pas déborder sur le passage jour→nuit.</li>
+<li><b>Température intérieure demandée (°C)</b> : consigne utilisée par le MPC en mode Régulation (5 à 30 °C).</li>
+<li><b>Commande max (%)</b> : plafond appliqué à la commande calculée par le MPC (0 à 100 %).</li>
+<li><b>Mode de commande</b> : mode ERS envoyé avec la commande automatique (Régulation ou Jour/Nuit) : ECO (0, défaut), CONFORT (3) ou HORS GEL (4). Chaque mode utilise ses propres constante chauffage, gain K_h et gain K_o.</li>
+<li><b>États standby / en cours / appliqué</b> : à droite des boutons, indiquent l'état de la demande (prêt, traitement en cours, paramètres appliqués).</li>
+</ul>
+<h3 class="explain-title">Cyclage du circulateur (hystérésis en mode automatique)</h3>
+<ul class="explain">
+<li><b>Cyclage activé</b> : active la stratégie ON/OFF du circulateur. En état ON, le MPC vise la consigne augmentée de ΔT ; en état OFF, la commande est forcée à 0 % et le circulateur est arrêté.</li>
+<li><b>Demi-bande ΔT (°C)</b> : demi-largeur de l'hystérésis (bande totale = 2ΔT). La régulation coupe à <i>consigne + ΔT</i> et redémarre à <i>consigne − ΔT</i>. Valeur par défaut 0,2 °C ; recommandation : 0,2 à 0,5 °C (0,1 °C est le pas de quantification de Tint).</li>
+<li><b>Durée min de marche (min)</b> : temps minimal avant un nouvel arrêt du circulateur, pour éviter le court-cyclage. Valeur par défaut 10 min ; recommandation : 10 à 30 min.</li>
+<li><b>Durée min d'arrêt (min)</b> : temps minimal avant un redémarrage du circulateur. Valeur par défaut 10 min ; recommandation : 10 à 30 min.</li>
+<li><b>Commande min active (%)</b> : lorsqu'un chauffage est requis, la commande positive est portée à au moins cette valeur pour éviter une commande résiduelle inefficace. Valeur par défaut 10 % ; recommandation : 10 à 15 % ; mettre 0 pour désactiver ce seuil.</li>
+</ul>
+<h3 class="explain-title">Horizons et modèle thermique</h3>
+<ul class="explain">
+<li><b>Horizon prédiction Np (pas)</b> : nombre de pas de 10 min sur lesquels le MPC prédit Tint (1 à 48).</li>
+<li><b>Horizon commande Nu (pas)</b> : nombre de pas de 10 min de commande optimisés (1 à 24, avec Nu ≤ Np).</li>
+<li><b>Retard d (pas)</b> : retard pur entre la commande et son effet sur l'eau, en pas de 10 min (0 à 24).</li>
+<li><b>Constante extérieur (h)</b> : constante de temps du modèle de température extérieure (4 à 72 h), commune aux trois modes.</li>
+<li><b>Durée d'historique Text (h)</b> : fenêtre temporelle des mesures passées de Text utilisée pour estimer la pente linéaire (°C/h) extrapolée sur l'horizon MPC (2 h par défaut, bornes 0,5 à 6 h). Si l'historique est insuffisant, la pente est considérée nulle.</li>
+<li><b>Constante chauffage (h)</b> : constante de temps du modèle de chauffage (0,5 à 12 h), propre à chaque mode de commande.</li>
+<li><b>Gain K_h</b> : poids de la contribution du chauffage à Tint (0,05 à 0,95), propre à chaque mode.</li>
+<li><b>Gain K_o</b> : poids de la contribution de l'extérieur à Tint (0,05 à 0,95), propre à chaque mode ; le modèle utilise Tint = K_h·x_h + K_o·x_o.</li>
+</ul>
+<h3 class="explain-title">Pondérations du MPC</h3>
+<ul class="explain">
+<li><b>Base poids prédiction</b> : décroissance géométrique des poids d'erreur de prédiction (1,0 à 3,0).</li>
+<li><b>Gain poids prédiction</b> : poids global de l'écart entre Tint prédite et consigne (1 à 500).</li>
+<li><b>Base poids commande</b> : décroissance géométrique des poids de variation de commande (0,3 à 1,0).</li>
+<li><b>Gain poids commande</b> : poids global des variations de commande (0,001 à 5).</li>
+<li><b>Poids niveau commande</b> : pénalité supplémentaire sur le niveau de commande (0 à 0,5).</li>
+</ul>
+<h3 class="explain-title">Estimation des paramètres du modèle (information)</h3>
+<ul class="explain">
+<li><b>Méthode</b> : régression linéaire de type ARX du premier ordre accumulée par moindres carrés tous les 5 min : <code>Tint[k+1] = a·Tint[k] + b·T_eau[k] + c·Text[k] + d</code>, puis <code>tau = -dt / ln(a)</code> et <code>gain = b / (1 - a)</code>.</li>
+<li><b>Chauffage</b> : seuls les échantillons où la commande appliquée est &gt; 10 % sont utilisés pour estimer la constante de temps chauffage et K_h.</li>
+<li><b>Extérieur</b> : seuls les échantillons où la variation de Text est significative (≥ 0,5 °C/h) sont utilisés pour estimer la constante de temps extérieure et K_o.</li>
+<li><b>Incertitude</b> : ±1 écart-type calculé à partir de la matrice de covariance des moindres carrés (propagation sur tau et sur le gain). Minimum 12 échantillons par estimation.</li>
+<li><b>Usage</b> : ces estimations sont fournies à titre purement informatif et ne sont jamais utilisées par la régulation ; les statistiques sont sauvegardées périodiquement dans <code>/estim.json</code>.</li>
+</ul>
+<h3 class="explain-title">Monitoring et sécurité</h3>
+<ul class="explain">
+<li><b>Tint / Text</b> : températures intérieure et extérieure mesurées par MQTT, quantifiées à 0,1 °C et échantillonnées toutes les 30 s.</li>
+<li><b>Commande (%)</b> : pourcentage de commande envoyé à la chaudière ; <b>Tchauffage théorique (°C)</b> : température d'eau équivalente (u + 41) / 1,9 sans plancher Tint, liée à la commande en % et identique à la valeur théorique du bandeau du haut (y compris à 0 %).</li>
+<li><b>Sécurité capteurs</b> : perte de Text → repli sur modèle Tint seul ; perte de Tint (3 min) → arrêt MPC et envoi HORS GEL 0 % immédiat puis toutes les 10 min.</li>
+<li><b>Veille web</b> : si aucune requête n'est reçue de la page web pendant la durée réglée (24 h par défaut, 1 à 720 h), le mode Arrêt est activé automatiquement. Les rafraîchissements `/data` réarment le compteur ; la veille peut être désactivée.</li>
+<li><b>Seuil de température intérieure</b> : si la mesure valide de Tint dépasse strictement le seuil réglé (20,0 °C par défaut, 5 à 40 °C), le mode Arrêt est activé automatiquement. Le seuil peut être désactivé.</li>
+</ul>
+<h3 class="explain-title">Modèle comportemental et de commande</h3>
+<div class="explain">
+<p><b>Modèle thermique continu.</b> Le comportement du local est représenté par deux états internes du premier ordre : <b>x_h</b> (état thermique chauffage/eau) et <b>x_o</b> (état thermique extérieur). Les équations continues sont :</p>
+<pre class="model-eq">dx_h/dt = (T_eau - x_h) / tau_chauffage
+dx_o/dt = (Text - x_o) / tau_extérieur
+Tint    = K_h * x_h + K_o * x_o</pre>
+<p>où <b>tau_chauffage</b>, <b>K_h</b> et <b>K_o</b> sont propres au mode de commande (ECO, CONFORT ou HORS GEL), et <b>tau_extérieur</b> est commun aux trois modes.</p>
+<p><b>Discrétisation à pas fixe.</b> Le pas de décision est dt = 10 min = 600 s. Les équations sont discrétisées exactement en supposant l'entrée constante sur chaque pas :</p>
+<pre class="model-eq">a_h = exp(-dt / (tau_chauffage * 3600))
+a_o = exp(-dt / (tau_extérieur * 3600))
+x_h[k+1] = a_h * x_h[k] + (1 - a_h) * T_eau[k]
+x_o[k+1] = a_o * x_o[k] + (1 - a_o) * Text[k]
+Tint[k]  = K_h * x_h[k] + K_o * x_o[k]</pre>
+<p><b>Observateur avec Text (modèle complet).</b> x_o est filtré vers la mesure extérieure et x_h est reconstruit à partir de Tint mesurée :</p>
+<pre class="model-eq">x_o_hat <- a_o * x_o_hat + (1 - a_o) * Text
+x_h_hat = (Tint - K_o * x_o_hat) / K_h</pre>
+<p>Pour la prédiction, une tendance linéaire de Text est estimée par régression sur les mesures passées de l'historique (fenêtre configurable, 2 h par défaut) ; cette tendance est extrapolée sur l'horizon de prédiction et x_o évolue vers cette Text prédite. Les mesures Tint et Text sont quantifiées à 0,1 °C avant utilisation.</p>
+<p><b>Observateur sans Text (modèle réduit).</b> En cas de perte du capteur extérieur, x_h est suivi par le modèle de chauffage à partir de la dernière température d'eau appliquée et la perturbation extérieure est estimée puis maintenue constante sur l'horizon :</p>
+<pre class="model-eq">d_int = Tint - K_h * x_h_only
+x_h_only[k+1] = a_h * x_h_only[k] + (1 - a_h) * T_eau[k]
+Tint_pred     = K_h * x_h_only + d_int</pre>
+<p>Le retour de Text resynchronise x_h et x_o.</p>
+<p><b>Modèle de commande et d'actionneur.</b> La commande u est un pourcentage borné 0 ≤ u ≤ u_max ≤ 100. La conversion vers la température d'eau équivalente est statique :</p>
+<pre class="model-eq">si u = 0 %  : T_eau = Tint (chauffage coupé, rétroaction sur Tint)
+si u > 0 %  : T_eau = max((u + 41) / 1,9 ; Tint)</pre>
+<p>La même formule donne la température d'eau T_eau utilisée par le modèle : à 0 %, elle vaut Tint ; à 100 %, elle donne 74,2 °C avant application du plancher Tint. Le graphique de monitoring affiche à part le Tchauffage théorique (u + 41) / 1,9 sans plancher Tint. Un retard pur de d pas (delay_samples) peut être inséré par une ligne de retard : T_eau_utilisée[k] = T_eau_commandée[k-d]. Les Np sorties prédites portent sur les pas t+d … t+d+Np-1.</p>
+<p><b>Loi de commande MPC.</b> Le MPC optimise la séquence u_0 … u_{Nu-1}, maintenue constante à u_{Nu-1} au-delà de Nu, en minimisant :</p>
+<pre class="model-eq">J(u) = somme_{i=0}^{Np-1} w_pred[i] * (Tint_pred[i] - consigne)^2
+     + somme_{k=0}^{Nu-1} w_cmd[k] * ((u_k - u_{k-1})^2 + level_weight * u_k^2)
+
+w_pred[i] = pred_weight_gain * pred_weight_base^i / somme_j(pred_weight_base^j)
+w_cmd[k]  = cmd_weight_gain  * cmd_weight_base^k  / somme_j(cmd_weight_base^j)</pre>
+<p>Avec les valeurs par défaut, w_pred est croissant avec l'horizon (base 1,35) et w_cmd décroissant (base 0,80). L'optimisation embarquée estime d'abord quelques séquences constantes, puis effectue une descente par coordonnées avec recherche par section dorée bornée [0, u_max], jusqu'à 3 balayages ; seule la première commande u_0 est appliquée, arrondie à l'entier %, bornée par max_cmd et 100 %, puis envoyée en ERS. Une commande logique est constituée de deux groupes espacés de 30 s, chaque groupe contenant trois trames espacées de 250 ms.</p>
+<p><b>Cyclage du circulateur.</b> Lorsque l'hystérésis est activée, la régulation alterne deux états : ON (le MPC calcule une commande vers la cible consigne + ΔT) et OFF (commande 0 %). On passe ON → OFF lorsque Tint ≥ consigne + ΔT ; on repasse OFF → ON lorsque Tint ≤ consigne − ΔT. Les durées minimales de marche et d'arrêt empêchent les cycles trop courts, et la commande minimale active évite les commandes positives trop faibles. Au redémarrage ON, l'observateur MPC est réinitialisé.</p>
+</div>
+</div>
+</div>
+</body>
+</html>
